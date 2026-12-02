@@ -107,7 +107,7 @@ object Main extends IOApp.Simple {
         // 実行を取り合う（WORKER_SLOTS=0 のノードは画面と API だけ）
         _ <- if cfg.slots > 0 then new WorkerPool(store, nodes, runner, PoolConfig(cfg.node, version, cfg.slots)).run
         else Resource.unit[IO]
-        web <- Resource.eval(cfg.staticDir.traverse(spa(_, cfg.oidc.flatMap(o => idpOrigin(o.issuer)))))
+        web <- Resource.eval(cfg.staticDir.traverse(spa(_, cfg.oidc.flatMap(o => idpOrigin(o.issuer)), sess.appNames)))
         routes = new SessionRoutes(store, config, sess, workBase, credits).routes <+>
           new ConnectionRoutes(conns, connStore, config, sess).routes <+>
           new AdminRoutes(
@@ -237,14 +237,15 @@ object Main extends IOApp.Simple {
     .map(u => s"${u.getScheme}://${u.getHost}" + (if u.getPort >= 0 then s":${u.getPort}" else ""))
 
   /** ビルド済みの画面の配信（画面の CSP を付ける）. 存在しないパスは index.html（SPA）. */
-  private def spa(dir: String, idp: Option[String]): IO[HttpRoutes[IO]] =
+  private def spa(dir: String, idp: Option[String], names: Request[IO] => IO[Map[String, String]]): IO[HttpRoutes[IO]] =
     Spa.indexHtml(dir).map { indexHtml =>
       val csp = spaCsp(indexHtml, idp = idp)
       Spa.routes(
         dir,
         Spa.firstSegment("api", "auth", "mcp", "healthz"),
         notFound = Errors.respond(ErrorCode.PageNotFound),
-        finish = (_, r) => r.putHeaders("Content-Security-Policy" -> csp)
+        finish = (_, r) => r.putHeaders("Content-Security-Policy" -> csp),
+        appNames = names
       )
     }
 }
