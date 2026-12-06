@@ -11,10 +11,6 @@ import scala.concurrent.duration.*
 
 /** 設定は環境変数から読む. */
 object Config {
-  private def local(url: String): Boolean =
-    scala.util.Try(java.net.URI.create(url).getHost).toOption.flatMap(Option(_)).map(_.toLowerCase)
-      .exists(h => Set("localhost", "127.0.0.1", "[::1]").contains(h) || h.endsWith(".localhost"))
-
   /** ノードの名前（既定はホスト名. コンテナではコンテナの ID になる）. */
   private def hostName: String = scala.util.Try(java.net.InetAddress.getLocalHost.getHostName).getOrElse("node")
 
@@ -24,7 +20,7 @@ object Config {
       dbUser <- required("DATABASE_USER")
       dbPass <- required("DATABASE_PASSWORD")
       pub <- required("PUBLIC_URL").map(_.stripSuffix("/"))
-      devLogin = enabled("DEV_LOGIN")
+      devLogin <- devLogin(pub)
       oidc <- (opt("OIDC_ISSUER"), opt("OIDC_CLIENT_ID"), opt("OIDC_CLIENT_SECRET")) match {
         // グループを絞らないと IdP のだれでもログインでき、エージェント（Claude API の費用・各サービスへの操作）を使える. 明示したときだけ許す
         case (Some(_), Some(_), Some(_)) if list("OIDC_ALLOWED_GROUPS").isEmpty && !enabled("OIDC_ALLOW_ANY_USER") =>
@@ -39,8 +35,7 @@ object Config {
             Some(list("OIDC_SCOPES")).filter(_.nonEmpty).getOrElse(List("openid", "profile", "email")),
             list("OIDC_ALLOWED_GROUPS").toSet
           )))
-        // 開発用のログインは名前だけでだれにでもなれるので、手元（localhost）で開くときだけ
-        case (None, None, None) if devLogin && !local(pub) => Left("DEV_LOGIN は PUBLIC_URL が localhost のときだけ使えます")
+        // 開発用のログイン（手元かプレビューのときだけ. sbirds.http.Env.devLogin）
         case (None, None, None) if devLogin => Right(None)
         case _ => Left("OIDC_ISSUER・OIDC_CLIENT_ID・OIDC_CLIENT_SECRET を設定してください（開発中は DEV_LOGIN=true で省略できます）")
       }
