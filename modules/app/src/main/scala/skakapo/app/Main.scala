@@ -46,7 +46,7 @@ object Main extends IOApp.Simple {
   def run: IO[Unit] =
     for {
       cfg <- Config.load
-      n <- migrateWithRetry(cfg)
+      n <- Database.migrateWithRetry(cfg.db, notReady = ErrorCode.DatabaseNotReady)
       _ <- Log.println(s"[skakapo] database migrated ($n migration(s) applied)")
       _ <- (for {
         _ <- Telemetry.resource("skakapo", version, runtime)
@@ -63,7 +63,14 @@ object Main extends IOApp.Simple {
         store = new SessionStore(xa)
         nodes = new NodeStore(xa)
         mcp = new Mcp(http)
-        conns = new Connections(config, connStore, box, http, mcp, cfg.api.publicUrl)
+        // ノードのメモリの覚え（トークン・ツールの一覧）を忘れたことを、全ノードに知らせる（PostgreSQL の LISTEN/NOTIFY）
+        bus = new PgBus(cfg.db, xa, ErrorCode.CacheNoticeHandlerFailed, ErrorCode.CacheNoticeDisconnected)
+        notice = new CacheNotice(p =>
+          bus.publish(CacheNotice.Channel, p).handleErrorWith(e =>
+            Log.report(ErrorCode.CacheNoticeFailed, e.toString, e)
+          )
+        )
+        conns = new Connections(config, connStore, box, http, mcp, cfg.api.publicUrl, notice)
         workBase = java.nio.file.Path.of(cfg.workDir).toAbsolutePath.normalize()
         _ <- Resource.eval(config.seedDefaults)
         _ <- Resource.eval(IO.whenA(
@@ -87,8 +94,11 @@ object Main extends IOApp.Simple {
         push <- Resource.eval(PushService.create(pushStore, http, cfg.api.publicUrl, "skakapo"))
         creditStore = new CreditStore(xa)
         credits = new Credits(creditStore, config)
-        hosts = new GitHosts(http)
-        clouds = new CloudClients(http)
+        hosts = new GitHosts(http, notice)
+        clouds = new CloudClients(http, notice)
+        _ <- bus.subscribe(List(CacheNotice.Channel), onConnect = CacheNotice.forgetAll(hosts.apps, clouds, conns))(
+          (_, p) => CacheNotice.decode(p).traverse_(CacheNotice.forgetLocal(_, hosts.apps, clouds, conns))
+        ).background
         runner = new Runner(
           store,
           users,
@@ -103,7 +113,7 @@ object Main extends IOApp.Simple {
           box,
           clouds
         )
-        _ <- purgeLoop(users, connStore, store, workBase).background
+        _ <- purgeLoop(users, connStore, store, workBase, new JobLock(xa, cfg.node)).background
         // 実行を取り合う（WORKER_SLOTS=0 のノードは画面と API だけ）
         _ <- if cfg.slots > 0 then new WorkerPool(store, nodes, runner, PoolConfig(cfg.node, version, cfg.slots)).run
         else Resource.unit[IO]
@@ -146,15 +156,6 @@ object Main extends IOApp.Simple {
       } yield ()).useForever
     } yield ()
 
-  /** DB が使えるまで待ってからマイグレーションする. */
-  private def migrateWithRetry(cfg: AppConfig, attempt: Int = 1): IO[Int] =
-    Database.migrate(cfg.db).handleErrorWith { e =>
-      if attempt >= 60 then IO.raiseError(e)
-      else
-        Log.report(ErrorCode.DatabaseNotReady, s"${e.getMessage.take(120)}; retry $attempt/60") *>
-          IO.sleep(2.seconds) *> migrateWithRetry(cfg, attempt + 1)
-    }
-
   /** DB から定期的に読むメトリクス（skorimako のダッシュボード・アラート用）. */
   private def gauges(xa: doobie.Transactor[IO]): Resource[IO, Unit] = {
     def q(sqlText: doobie.Fragment): IO[Long] = sqlText.query[Long].unique.transact(xa)
@@ -190,14 +191,19 @@ object Main extends IOApp.Simple {
     ).sequence_
   }
 
-  /** 期限の切れたセッション・連携の途中の状態・会話に使われなかった画像・7日使っていない作業場所を消す（1時間ごと）. */
+  /**
+   * 期限の切れたセッション・連携の途中の状態・会話に使われなかった画像・7日使っていない作業場所を消す（1時間ごと）.
+   * DB の分は複数台の構成では1ノードだけが動く. 作業場所はノードごとのディスクなので、各ノードで消す.
+   */
   private def purgeLoop(users: UserStore,
                         conns: ConnectionStore,
                         sessions: SessionStore,
-                        workBase: java.nio.file.Path): IO[Unit] =
+                        workBase: java.nio.file.Path,
+                        lock: JobLock): IO[Unit] =
     Periodic.run(1.minute, 1.hour, ErrorCode.PurgeFailed)(
-      IO.realTimeInstant.flatMap(users.purgeExpired) *> conns.purge *> sessions.purgeAttachments *>
-        purgeWorkspaces(workBase)
+      lock.exclusive("purge", 50.minutes)(
+        (IO.realTimeInstant.flatMap(users.purgeExpired) *> conns.purge *> sessions.purgeAttachments).void
+      ) *> purgeWorkspaces(workBase)
     ).void
 
   private def purgeWorkspaces(base: java.nio.file.Path): IO[Unit] = IO.blocking {

@@ -1,0 +1,13 @@
+# sbirds-deploy が読む、組み合わせのための宣言（書き方は sbirds-deploy の README）
+needs: [postgres]
+ha: true                # 複数台で動かせる（scripts/ha-up.sh で確かめている）
+links:                  # 連携して使う相手（相手も入れたときだけ張る）
+  skea: {via: user, scopes: [read, write]}  # 利用者が画面でつなぐ（相手に登録だけする）
+  skereru: {via: user, scopes: [read, write, send]}  # 利用者が画面でつなぐ（相手に登録だけする）
+  skotare: {via: user, scopes: [read, write]}  # 利用者が画面でつなぐ（相手に登録だけする）
+  skuaka: {via: user, scopes: [read, write]}  # 利用者が画面でつなぐ（相手に登録だけする）
+  sruru: {via: user, scopes: [read]}  # 利用者が画面でつなぐ（相手に登録だけする）
+secrets:                # サービス固有の秘密の値と、その作り方（token・base64-32・input・optional）
+  ANTHROPIC_API_KEY: optional
+dirs:                   # 書き込むディレクトリ（state: /var/lib/<サービス>/…・cache: /var/cache/<サービス>/…）
+  WORK_DIR: state

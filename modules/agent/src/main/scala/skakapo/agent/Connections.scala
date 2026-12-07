@@ -27,7 +27,8 @@ final class Connections(config: ConfigStore,
                         box: Option[SecretBox],
                         http: Client[IO],
                         mcp: Mcp,
-                        publicUrl: String) {
+                        publicUrl: String,
+                        notice: CacheNotice = CacheNotice.none) {
 
   val callbackUrl: String = s"${publicUrl.stripSuffix("/")}/api/connections/callback"
 
@@ -193,8 +194,12 @@ final class Connections(config: ConfigStore,
   /** サービスの送り先が変わったときに、全員の連携を外す（利用者のトークンを新しい送り先へ送らない）. */
   def disconnectAll(serviceId: UUID): IO[Unit] = store.deleteForService(serviceId) *> forgetService(serviceId)
 
-  /** サービスのツールの一覧を、全員分（専用アカウントの分も）忘れる. */
-  def forgetService(serviceId: UUID): IO[Unit] = cache.forget(_._2 == serviceId)
+  /** サービスのツールの一覧を、全員分（専用アカウントの分も）忘れる（ほかのノードにも知らせる）. */
+  def forgetService(serviceId: UUID): IO[Unit] =
+    forgetServiceLocal(serviceId) *> notice.send(CacheNotice.Key.Service(serviceId))
+
+  /** このノードの覚えだけを忘れる（ほかのノードからの知らせを受けたとき）. */
+  def forgetServiceLocal(serviceId: UUID): IO[Unit] = cache.forget(_._2 == serviceId)
 
   // ---------------------------------------------------------------- ツール
 
@@ -226,5 +231,11 @@ final class Connections(config: ConfigStore,
       Right(ts -> (now + 5.minutes).toMillis)
     )).map(_.getOrElse(Nil))
 
-  def forget(userId: UUID, serviceId: UUID): IO[Unit] = cache.forget(_ == (userId -> serviceId))
+  /** 利用者のツールの一覧を忘れる（ほかのノードにも知らせる）. */
+  def forget(userId: UUID, serviceId: UUID): IO[Unit] =
+    forgetLocal(userId, serviceId) *> notice.send(CacheNotice.Key.Connection(userId, serviceId))
+
+  def forgetLocal(userId: UUID, serviceId: UUID): IO[Unit] = cache.forget(_ == (userId -> serviceId))
+
+  def forgetAll: IO[Unit] = cache.forget(_ => true)
 }

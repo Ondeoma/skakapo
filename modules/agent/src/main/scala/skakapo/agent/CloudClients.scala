@@ -19,7 +19,7 @@ import scala.concurrent.duration.*
  *  - GCP: サービスアカウントの鍵で JWT に署名し、1時間のトークンを発行して付ける（*.googleapis.com）
  *  - Azure: サービスプリンシパルの client credentials で、送り先に合うトークンを発行して付ける（management.azure.com・graph.microsoft.com など）
  */
-final class CloudClients(http: Client[IO]) {
+final class CloudClients(http: Client[IO], notice: CacheNotice = CacheNotice.none) {
   private val MaxBody = 2L * 1024 * 1024
   private val tokens = new TokenCache[(java.util.UUID, String), String]
 
@@ -80,8 +80,13 @@ final class CloudClients(http: Client[IO]) {
       HttpBody.read(r, MaxBody).map(b => (r.status, r.contentType.map(_.mediaType.toString).getOrElse(""), b))
     ).timeout(90.seconds)
 
-  /** 秘密を変えた・消したときに、覚えたトークンを捨てる. */
-  def forget(id: java.util.UUID): IO[Unit] = tokens.forget(_._1 == id)
+  /** 秘密を変えた・消したときに、覚えたトークンを捨てる（ほかのノードにも知らせる）. */
+  def forget(id: java.util.UUID): IO[Unit] = forgetLocal(id) *> notice.send(CacheNotice.Key.Cloud(id))
+
+  /** このノードの覚えだけを捨てる（ほかのノードからの知らせを受けたとき）. */
+  def forgetLocal(id: java.util.UUID): IO[Unit] = tokens.forget(_._1 == id)
+
+  def forgetAll: IO[Unit] = tokens.forget(_ => true)
 
   /** トークン（と期限. ミリ秒）を発行する. */
   private def oauth(url: String, form: UrlForm): IO[Either[String, (String, Long)]] =

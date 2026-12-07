@@ -90,4 +90,7 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case RunFailed extends ErrorCode("SKAKAPO-9205", 500, "実行に失敗しました")
   case ClaudeApiFailed extends ErrorCode("SKAKAPO-9206", 500, "Claude API の呼び出しに失敗しました")
   case RunLost extends ErrorCode("SKAKAPO-9207", 500, "実行がほかのノードに移ったため、このノードでの実行をやめました")
+  case CacheNoticeFailed extends ErrorCode("SKAKAPO-9208", 500, "ほかのノードへ、覚えたトークンを捨てる知らせを送れませんでした")
+  case CacheNoticeHandlerFailed extends ErrorCode("SKAKAPO-9209", 500, "ほかのノードからの、覚えたトークンを捨てる知らせの処理に失敗しました")
+  case CacheNoticeDisconnected extends ErrorCode("SKAKAPO-9210", 500, "ノード間の知らせを受ける接続が切れました（つなぎ直します）")
 }

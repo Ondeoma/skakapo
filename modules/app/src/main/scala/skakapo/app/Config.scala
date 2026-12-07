@@ -3,7 +3,6 @@ package skakapo.app
 import sbirds.http.Env.*
 import sbirds.db.*
 import cats.effect.*
-import com.comcast.ip4s.*
 import skakapo.api.*
 import sbirds.auth.OidcConfig
 
@@ -11,6 +10,7 @@ import scala.concurrent.duration.*
 
 /** 設定は環境変数から読む. */
 object Config {
+
   /** ノードの名前（既定はホスト名. コンテナではコンテナの ID になる）. */
   private def hostName: String = scala.util.Try(java.net.InetAddress.getLocalHost.getHostName).getOrElse("node")
 
@@ -50,10 +50,7 @@ object Config {
         case _ => Left("WORKER_SLOTS は 0〜64 にしてください（0 は画面と API だけのノード）")
       }
       // 待ち受けるアドレス（既定 0.0.0.0. 開発用のログインのときは 127.0.0.1）
-      bind <- opt("BIND_HOST").fold[Either[String, com.comcast.ip4s.Host]](Right(if devLogin then ipv4"127.0.0.1"
-      else ipv4"0.0.0.0"))(h =>
-        com.comcast.ip4s.Host.fromString(h).toRight("BIND_HOST は IP アドレスかホスト名で書いてください")
-      )
+      bind <- bindHost(devLogin)
       // 開発用のログイン（名前だけで管理者にもなれる）は、手元からしか届かないようにする
       // （コンテナーの中でロードバランサーの後ろに置くときなどは、DEV_LOGIN_ALLOW_REMOTE=true で明示する）
       _ <- Either.cond(

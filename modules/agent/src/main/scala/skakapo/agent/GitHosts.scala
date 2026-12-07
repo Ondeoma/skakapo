@@ -21,10 +21,10 @@ object GitHosts {
     else skakapo.shared.GitProvider.defaultApi(provider)
 }
 
-final class GitHosts(http: Client[IO]) {
+final class GitHosts(http: Client[IO], notice: CacheNotice = CacheNotice.none) {
 
   /** GitHub App・Bitbucket の OAuth コンシューマーのトークン. */
-  val apps: GitApps = new GitApps(http, this)
+  val apps: GitApps = new GitApps(http, this, notice)
 
   private val MaxBody = 2L * 1024 * 1024
 

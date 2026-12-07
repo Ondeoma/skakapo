@@ -18,7 +18,7 @@ final case class AppToken(auth: GitAuth, expiresAt: Long, author: Option[(String
  * GitHub App・Bitbucket の OAuth コンシューマーの、短い期限のトークンを発行する. 期限の5分前までは覚えたものを使い回す.
  * GitHub App のトークンは、そのリポジトリと Contents・Pull requests の書き込みだけに絞って発行する（Bitbucket は絞れない）.
  */
-final class GitApps(http: Client[IO], hosts: GitHosts) {
+final class GitApps(http: Client[IO], hosts: GitHosts, notice: CacheNotice = CacheNotice.none) {
 
   /** (アカウント, リポジトリ) → トークン. Bitbucket のトークンはリポジトリに縛られないので、リポジトリは空で覚える */
   private val cache = new TokenCache[(java.util.UUID, String), AppToken]
@@ -62,8 +62,14 @@ final class GitApps(http: Client[IO], hosts: GitHosts) {
     ))
   }
 
-  /** 秘密が変わったとき（保存・削除したとき）に、覚えたトークンを捨てる. */
-  def forget(accountId: java.util.UUID): IO[Unit] = cache.forget(_._1 == accountId)
+  /** 秘密が変わったとき（保存・削除したとき）に、覚えたトークンを捨てる（ほかのノードにも知らせる）. */
+  def forget(accountId: java.util.UUID): IO[Unit] =
+    forgetLocal(accountId) *> notice.send(CacheNotice.Key.GitAccount(accountId))
+
+  /** このノードの覚えだけを捨てる（ほかのノードからの知らせを受けたとき）. */
+  def forgetLocal(accountId: java.util.UUID): IO[Unit] = cache.forget(_._1 == accountId)
+
+  def forgetAll: IO[Unit] = cache.forget(_ => true)
 
   private def github(a: GitAccountDto,
                      pem: String,
