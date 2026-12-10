@@ -26,6 +26,9 @@ def load(s: State): Unit = {
   }
 }
 
+/** 全体の予算も利用者ごとの上限もない（費用が際限なく積み上がる）. */
+def noLimit(s: State) = s.settings.mapC(_.exists(d => d.agent.monthlyBudgetUsd.isEmpty && d.agent.defaultUserCapUsd.isEmpty))
+
 def amount(v: Double): String = Usd.fmt(v).drop(1)
 /** 空なら決めない（None）. 数字でなければ Left */
 def parse(v: String): Either[String, Option[Double]] =
@@ -72,6 +75,7 @@ def defaultText(s: State) = s.settings.mapC(_.flatMap(_.agent.defaultUserCapUsd)
   <form class="panel" @submit.prevent="saveLimits(s)">
     <p><b>{{ totalText(s) }}</b></p>
     <p class="small muted">金額は、{{ AppNames.self }} が実行ごとにトークン数とモデルの単価から計算した Claude API の費用です（Anthropic のアカウントの残高とは別）。月は UTC で区切ります。上限・予算に達すると、新しい依頼と返事を断り、動いている作業も次のターンの前で止めます。</p>
+    <p v-if="noLimit(s)" class="error small">全体の予算も利用者ごとの上限もありません。ログインできる人が依頼を続けるだけで、費用が際限なく積み上がります。</p>
     <div class="row">
       <label class="field"><span>全体の月の予算（ドル. 空なら決めない）</span><input type="text" inputmode="decimal" v-model="s.budget" placeholder="例: 300"></label>
       <label class="field"><span>利用者ごとの月の上限の既定（ドル. 空なら上限なし）</span><input type="text" inputmode="decimal" v-model="s.defaultCap" placeholder="例: 20"></label>

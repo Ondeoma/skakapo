@@ -170,6 +170,24 @@ final class ConfigStore(xa: Transactor[IO]) extends TxStore(xa) {
         "insert into service_tool (service_id, name, description, input_schema, read_only) values (?, ?, ?, ?, ?) on conflict do nothing"
       ).updateMany(tools.map((t, schema) => (serviceId, t.name, t.description, schema, t.readOnly))).void)
 
+  // ---------------------------------------------------------------- 保存の共通
+
+  /**
+   * 1行を保存する: id がなければ新しく作り（一意の列 uniqueCol が重なれば作らない）、あれば更新する（ほかの行と uniqueCol が重ならないときだけ）.
+   * insert は「insert into … values (…)」（新しい ID を受け取る）、update は「update … set …」（where は付けない）. 作れなかった・見つからなければ None.
+   */
+  private def saveRow[A: Read](id: Option[UUID], table: String, uniqueCol: String, uniqueVal: String, cols: Fragment)(
+    insert: UUID => Fragment,
+    update: Fragment): ConnectionIO[Option[A]] = id match {
+    case None =>
+      (insert(
+        UUID.randomUUID()
+      ) ++ Fragment.const(s"on conflict ($uniqueCol) do nothing returning") ++ cols).query[A].option
+    case Some(x) =>
+      (update ++ fr"where id = $x and not exists (select 1 from" ++ Fragment.const(s"$table o where o.$uniqueCol =") ++
+        fr"$uniqueVal and o.id <> $x) returning" ++ cols).query[A].option
+  }
+
   // ---------------------------------------------------------------- リポジトリ
 
   private val repoCols = fr"id, name, url, default_branch, service_key, description, notes, enabled, account_id"
@@ -184,22 +202,15 @@ final class ConfigStore(xa: Transactor[IO]) extends TxStore(xa) {
     sql"select name from repository where enabled".query[String].to[List]
   ).mapN((a, b) => (a.toSet, b.toSet)))
 
-  def saveRepository(id: Option[UUID], r: RepositoryReq): IO[Either[String, RepositoryDto]] = tx {
-    val rid = id.getOrElse(UUID.randomUUID())
-    val q = id match {
-      case None =>
-        (fr"""insert into repository (id, name, url, default_branch, service_key, description, notes, enabled, account_id)
-              values ($rid, ${r.name}, ${r.url}, ${r.defaultBranch}, ${r.serviceKey}, ${r.description}, ${r.notes}, ${r.enabled}, ${r.accountId})
-              on conflict (name) do nothing returning""" ++ repoCols).query[RepositoryDto].option
-      case Some(_) =>
-        (fr"""update repository set name = ${r.name}, url = ${r.url}, default_branch = ${r.defaultBranch}, service_key = ${r.serviceKey},
-              description = ${r.description}, notes = ${r.notes}, enabled = ${r.enabled}, account_id = ${r.accountId}, updated_at = now()
-              where id = $rid and not exists (select 1 from repository o where o.name = ${r.name} and o.id <> $rid) returning""" ++
-          repoCols)
-          .query[RepositoryDto].option
-    }
-    q.map(_.toRight(s"名前「${r.name}」のリポジトリがすでにあるか、見つかりません"))
-  }
+  def saveRepository(id: Option[UUID], r: RepositoryReq): IO[Either[String, RepositoryDto]] = tx(
+    saveRow[RepositoryDto](id, "repository", "name", r.name, repoCols)(
+      rid =>
+        fr"""insert into repository (id, name, url, default_branch, service_key, description, notes, enabled, account_id)
+              values ($rid, ${r.name}, ${r.url}, ${r.defaultBranch}, ${r.serviceKey}, ${r.description}, ${r.notes}, ${r.enabled}, ${r.accountId})""",
+      fr"""update repository set name = ${r.name}, url = ${r.url}, default_branch = ${r.defaultBranch}, service_key = ${r.serviceKey},
+              description = ${r.description}, notes = ${r.notes}, enabled = ${r.enabled}, account_id = ${r.accountId}, updated_at = now()"""
+    ).map(_.toRight(s"名前「${r.name}」のリポジトリがすでにあるか、見つかりません"))
+  )
 
   def deleteRepository(id: UUID): IO[Boolean] = tx(sql"delete from repository where id = $id".update.run.map(_ > 0))
 
@@ -217,27 +228,20 @@ final class ConfigStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   /** token: None は変えない（新しく作るときは必須）. */
   def saveGitAccount(id: Option[UUID], r: GitAccountReq, token: Option[String]): IO[Either[String, GitAccountDto]] =
-    tx {
-      val aid = id.getOrElse(UUID.randomUUID())
-      val q = id match {
-        case None =>
-          (fr"""insert into git_account (id, name, provider, api_url, username, token, author_name, author_email, auth_kind, app_id, installation_id)
+    tx(
+      saveRow[GitAccountDto](id, "git_account", "name", r.name, accountCols)(
+        aid =>
+          fr"""insert into git_account (id, name, provider, api_url, username, token, author_name, author_email, auth_kind, app_id, installation_id)
               values ($aid, ${r.name}, ${r.provider}, ${r.apiUrl}, ${r.username}, ${token.getOrElse(
               ""
             )}, ${r.authorName}, ${r.authorEmail},
-                      ${r.authKind}, ${r.appId}, ${r.installationId})
-              on conflict (name) do nothing returning""" ++ accountCols).query[GitAccountDto].option
-        case Some(_) =>
-          (fr"""update git_account set name = ${r.name}, provider = ${r.provider}, api_url = ${r.apiUrl}, username = ${r.username},
+                      ${r.authKind}, ${r.appId}, ${r.installationId})""",
+        fr"""update git_account set name = ${r.name}, provider = ${r.provider}, api_url = ${r.apiUrl}, username = ${r.username},
               author_name = ${r.authorName}, author_email = ${r.authorEmail}, auth_kind = ${r.authKind}, app_id = ${r.appId},
               installation_id = ${r.installationId}, updated_at = now()""" ++
-            token.fold(Fragment.empty)(t => fr", token = $t") ++
-            fr"where id = $aid and not exists (select 1 from git_account o where o.name = ${r.name} and o.id <> $aid) returning" ++
-            accountCols)
-            .query[GitAccountDto].option
-      }
-      q.map(_.toRight(s"名前「${r.name}」のアカウントがすでにあるか、見つかりません"))
-    }
+          token.fold(Fragment.empty)(t => fr", token = $t")
+      ).map(_.toRight(s"名前「${r.name}」のアカウントがすでにあるか、見つかりません"))
+    )
 
   def deleteGitAccount(id: UUID): IO[Boolean] = tx(sql"delete from git_account where id = $id".update.run.map(_ > 0))
 
@@ -271,31 +275,25 @@ final class ConfigStore(xa: Transactor[IO]) extends TxStore(xa) {
   def cloudSecret(id: UUID): IO[Option[String]] =
     tx(sql"select secret from cloud_credential where id = $id".query[String].option)
 
-  /** secret: None は変えない（新しく作るときは必須）. */
   /** groups のときだけ、選んだ種類を保存する. */
   private def groupsOf(r: CloudCredentialReq): List[UUID] =
     if r.access == CloudProvider.AccessGroups then r.groups.distinct else Nil
 
+  /** secret: None は変えない（新しく作るときは必須）. */
   def saveCloudCredential(id: Option[UUID],
                           r: CloudCredentialReq,
-                          secret: Option[String]): IO[Either[String, CloudCredentialDto]] = tx {
-    val cid = id.getOrElse(UUID.randomUUID())
-    val q = id match {
-      case None =>
-        (fr"""insert into cloud_credential (id, name, provider, config, secret, notes, enabled, access, access_groups)
+                          secret: Option[String]): IO[Either[String, CloudCredentialDto]] = tx(
+    saveRow[CloudRow](id, "cloud_credential", "name", r.name, cloudCols)(
+      cid =>
+        fr"""insert into cloud_credential (id, name, provider, config, secret, notes, enabled, access, access_groups)
               values ($cid, ${r.name}, ${r.provider}, ${r.config.asJson}, ${secret.getOrElse(
             ""
-          )}, ${r.notes}, ${r.enabled}, ${r.access}, ${groupsOf(r)})
-              on conflict (name) do nothing returning""" ++ cloudCols)
-      case Some(_) =>
-        fr"""update cloud_credential set name = ${r.name}, provider = ${r.provider}, config = ${r.config.asJson}, notes = ${r.notes},
+          )}, ${r.notes}, ${r.enabled}, ${r.access}, ${groupsOf(r)})""",
+      fr"""update cloud_credential set name = ${r.name}, provider = ${r.provider}, config = ${r.config.asJson}, notes = ${r.notes},
              enabled = ${r.enabled}, access = ${r.access}, access_groups = ${groupsOf(r)}, updated_at = now()""" ++
-          secret.fold(Fragment.empty)(s => fr", secret = $s") ++
-          fr"where id = $cid and not exists (select 1 from cloud_credential o where o.name = ${r.name} and o.id <> $cid) returning" ++
-          cloudCols
-    }
-    q.query[CloudRow].option.map(_.map(cloudDto).toRight(s"名前「${r.name}」の資格情報がすでにあるか、見つかりません"))
-  }
+        secret.fold(Fragment.empty)(s => fr", secret = $s")
+    ).map(_.map(cloudDto).toRight(s"名前「${r.name}」の資格情報がすでにあるか、見つかりません"))
+  )
 
   def deleteCloudCredential(id: UUID): IO[Boolean] =
     tx(sql"delete from cloud_credential where id = $id".update.run.map(_ > 0))
@@ -314,28 +312,18 @@ final class ConfigStore(xa: Transactor[IO]) extends TxStore(xa) {
   def requestType(key: String): IO[Option[RequestTypeDto]] =
     tx((fr"select" ++ typeCols ++ fr"from request_type where key = $key").query[TypeRow].option.map(_.map(typeDto)))
 
-  def saveRequestType(id: Option[UUID], r: RequestTypeReq): IO[Either[String, RequestTypeDto]] = tx {
-    val tid = id.getOrElse(UUID.randomUUID())
-    val q = id match {
-      case None =>
-        (fr"""insert into request_type (id, key, label, description, icon, fields, instructions, position, enabled)
-              values ($tid, ${r.key}, ${r.label}, ${r.description}, ${r.icon}, ${r.fields.asJson}, ${r.instructions}, ${r.position}, ${r.enabled})
-              on conflict (key) do nothing returning""" ++ typeCols).query[TypeRow].option
-      case Some(_) =>
-        (fr"""update request_type set key = ${r.key}, label = ${r.label}, description = ${r.description}, icon = ${r.icon},
-              fields = ${r.fields.asJson}, instructions = ${r.instructions}, position = ${r.position}, enabled = ${r.enabled}, updated_at = now()
-              where id = $tid and not exists (select 1 from request_type o where o.key = ${r.key} and o.id <> $tid) returning""" ++
-          typeCols)
-          .query[TypeRow].option
-    }
-    q.map(_.map(typeDto).toRight(s"キー「${r.key}」の依頼の種類がすでにあるか、見つかりません"))
-  }
+  def saveRequestType(id: Option[UUID], r: RequestTypeReq): IO[Either[String, RequestTypeDto]] = tx(
+    saveRow[TypeRow](id, "request_type", "key", r.key, typeCols)(
+      tid =>
+        fr"""insert into request_type (id, key, label, description, icon, fields, instructions, position, enabled)
+              values ($tid, ${r.key}, ${r.label}, ${r.description}, ${r.icon}, ${r.fields.asJson}, ${r.instructions}, ${r.position}, ${r.enabled})""",
+      fr"""update request_type set key = ${r.key}, label = ${r.label}, description = ${r.description}, icon = ${r.icon},
+              fields = ${r.fields.asJson}, instructions = ${r.instructions}, position = ${r.position}, enabled = ${r.enabled}, updated_at = now()"""
+    ).map(_.map(typeDto).toRight(s"キー「${r.key}」の依頼の種類がすでにあるか、見つかりません"))
+  )
 
   def deleteRequestType(id: UUID): IO[Boolean] = tx(sql"delete from request_type where id = $id".update.run.map(_ > 0))
 
-  // ---------------------------------------------------------------- 初めての起動
-
-  /** 依頼の種類・サービスが1つもなければ、既定のものを入れる（複数のノードが同時に起動しても重ならないよう、キーの一意で守る）. */
   // ---------------------------------------------------------------- 利用者の種類
 
   private val groupCols = fr"id, key, label, description, instructions, idp_groups, is_default, position"
@@ -345,26 +333,23 @@ final class ConfigStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   /** 既定にしたら、ほかの既定を外す（既定は1つだけ）. */
   def saveUserGroup(id: Option[UUID], r: UserGroupReq): IO[Either[String, UserGroupDto]] = tx {
-    val gid = id.getOrElse(UUID.randomUUID())
     val clear = if r.isDefault then
-      sql"update user_group set is_default = false where is_default and id <> $gid".update.run.void
+      sql"update user_group set is_default = false where is_default and id <> ${id.getOrElse(NilId.value)}".update.run.void
     else ().pure[ConnectionIO]
-    val q = id match {
-      case None =>
+    clear *> saveRow[UserGroupDto](id, "user_group", "key", r.key, groupCols)(
+      gid =>
         fr"""insert into user_group (id, key, label, description, instructions, idp_groups, is_default, position)
-             values ($gid, ${r.key}, ${r.label}, ${r.description}, ${r.instructions}, ${r.idpGroups}, ${r.isDefault}, ${r.position})
-             on conflict (key) do nothing returning""" ++ groupCols
-      case Some(_) =>
-        fr"""update user_group set key = ${r.key}, label = ${r.label}, description = ${r.description}, instructions = ${r.instructions},
-             idp_groups = ${r.idpGroups}, is_default = ${r.isDefault}, position = ${r.position}, updated_at = now()
-             where id = $gid and not exists (select 1 from user_group o where o.key = ${r.key} and o.id <> $gid) returning""" ++
-          groupCols
-    }
-    clear *> q.query[UserGroupDto].option.map(_.toRight(s"キー「${r.key}」の種類がすでにあるか、見つかりません"))
+             values ($gid, ${r.key}, ${r.label}, ${r.description}, ${r.instructions}, ${r.idpGroups}, ${r.isDefault}, ${r.position})""",
+      fr"""update user_group set key = ${r.key}, label = ${r.label}, description = ${r.description}, instructions = ${r.instructions},
+             idp_groups = ${r.idpGroups}, is_default = ${r.isDefault}, position = ${r.position}, updated_at = now()"""
+    ).map(_.toRight(s"キー「${r.key}」の種類がすでにあるか、見つかりません"))
   }
 
   def deleteUserGroup(id: UUID): IO[Boolean] = tx(sql"delete from user_group where id = $id".update.run.map(_ > 0))
 
+  // ---------------------------------------------------------------- 初めての起動
+
+  /** 依頼の種類・利用者の種類・サービスが1つもなければ、既定のものを入れる（複数のノードが同時に起動しても重ならないよう、キーの一意で守る）. */
   def seedDefaults: IO[Unit] = tx(
     sql"select count(*) from request_type".query[Long].unique.flatMap { n =>
       if n > 0 then ().pure[ConnectionIO]

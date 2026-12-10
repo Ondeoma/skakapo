@@ -119,9 +119,13 @@ final class AuthRoutes(oidc: Option[OidcClient], users: UserStore, val sessions:
             c.get[Boolean]("admin").getOrElse(false),
             c.get[List[String]]("groups").getOrElse(Nil).take(20).map(_.trim.take(100)).filter(_.nonEmpty)
           )
-          ck <- loggedIn(u, None)
           r <-
-            Ok(Json.obj("redirect" -> SafePath.of(c.get[String]("returnTo").toOption).asJson)).map(_.addCookie(ck))
+            // 管理者が止めた人はログインさせない（OIDC のログインと同じ）
+            if u.disabled then err(ErrorCode.UserDisabled)
+            else
+              loggedIn(u, None).flatMap(ck =>
+                Ok(Json.obj("redirect" -> SafePath.of(c.get[String]("returnTo").toOption).asJson)).map(_.addCookie(ck))
+              )
         } yield r
     }
 
@@ -138,6 +142,8 @@ final class AuthRoutes(oidc: Option[OidcClient], users: UserStore, val sessions:
         if tz.exists(z => scala.util.Try(java.time.ZoneId.of(z)).isFailure) then
           err(ErrorCode.TimeZoneInvalid)
         else if r.name.exists(_.trim.length > 100) then err(ErrorCode.NameTooLong)
+        // 名前はコミットの Requested-by: やプルリクエストの本文に入るので、改行などの制御文字は断る
+        else if r.name.exists(_.exists(Character.isISOControl)) then err(ErrorCode.NameInvalid)
         else users.updateMe(u.id, r.name, tz, r.showDetails) *> me(u)
       }
     )

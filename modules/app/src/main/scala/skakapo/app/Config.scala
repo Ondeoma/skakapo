@@ -40,6 +40,11 @@ object Config {
         case _ => Left("OIDC_ISSUER・OIDC_CLIENT_ID・OIDC_CLIENT_SECRET を設定してください（開発中は DEV_LOGIN=true で省略できます）")
       }
       rate <- sbirds.http.RateLimitConfig.fromEnv()
+      // 管理者が入れた送り先へ送ってよい範囲（社内のアドレスは許し、loopback・リンクローカルは断る. 開発用のログインのときは手元も許す）.
+      // 同じマシンのサービスなど、断られる宛先を許すときは OUTBOUND_ALLOW_HOSTS（ホスト名・IP・CIDR のカンマ区切り）
+      outbound <-
+        if devLogin then Right(sbirds.net.NetGuard.Policy.allowAll)
+        else sbirds.net.NetGuard.Policy.allowList(list("OUTBOUND_ALLOW_HOSTS"), sbirds.net.NetGuard.Allow.Private)
       secret <- opt("APP_SECRET") match {
         case Some(s) if s.length < 16 => Left("APP_SECRET は16文字以上にしてください")
         case s => Right(s)
@@ -79,7 +84,8 @@ object Config {
       node = opt("NODE_NAME").getOrElse(hostName).take(100),
       slots = slots,
       workDir = opt("WORK_DIR").getOrElse("work"),
-      bindHost = bind
+      bindHost = bind,
+      outbound = outbound
     )).left.map(new IllegalArgumentException(_))
   )
 }

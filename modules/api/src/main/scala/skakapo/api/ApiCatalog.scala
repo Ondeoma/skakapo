@@ -11,7 +11,7 @@ object ApiCatalog {
     Endpoint("GET", "/api/request-types", "依頼の種類と、そのフォームの項目"),
     Endpoint("GET", "/api/sessions?archived=false", "自分の会話の一覧（新しい順）"),
     Endpoint("POST", "/api/sessions", "依頼を始める {requestType, values: {項目: 値}, attachments: [添付の id]}（エージェントが裏で作業を始める）"),
-    Endpoint("GET", "/api/sessions/{id}", "会話の様子（出来事・実行の状態）"),
+    Endpoint("GET", "/api/sessions/{id}", "会話の様子（出来事・実行の状態・承認を待っているツール）"),
     Endpoint("GET", "/api/sessions/{id}/events?after={id}&wait={秒}", "新しい出来事（wait 秒まで待つ）"),
     Endpoint("POST", "/api/sessions/{id}/messages", "返事をする {text, attachments: [添付の id]}（文か添付のどちらかは要る）"),
     Endpoint("POST", "/api/sessions/{id}/cancel", "作業を止める"),
@@ -23,9 +23,7 @@ object ApiCatalog {
     ),
     Endpoint("GET", "/api/attachments/{id}", "添付したファイル"),
     Endpoint("DELETE", "/api/sessions/{id}", "会話を削除する"),
-    Endpoint("GET", "/api/connections", "連携できるサービスと、連携の状態"),
-    Endpoint("PUT", "/api/connections/{serviceId}/token", "API トークンで連携する {token}"),
-    Endpoint("DELETE", "/api/connections/{serviceId}", "連携をやめる")
-    // 管理の API は画面のセッションからだけ使える（API トークンでは使えない）ので、ここには載せない
+    Endpoint("GET", "/api/connections", "連携できるサービスと、連携の状態")
+    // 連携の操作・ツールの実行の承認・管理の API は、画面のセッションからだけ使える（API トークンでは使えない）ので、ここには載せない
   )
 }

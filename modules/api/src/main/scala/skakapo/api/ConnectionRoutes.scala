@@ -38,7 +38,7 @@ final class ConnectionRoutes(conns: Connections, store: ConnectionStore, config:
             val name =
               if (s.kind == ServiceKind.Sbirds) names.get(s.key).filter(_.trim.nonEmpty).getOrElse(s.name) else s.name
             ConnectionDto(
-              s.copy(name = name, oauth = s.oauth.copy(clientId = "")),
+              ConnectionRoutes.forUser(s).copy(name = name),
               c.isDefined,
               c.map(_.via),
               c.map(_.scope).getOrElse(""),
@@ -97,13 +97,17 @@ final class ConnectionRoutes(conns: Connections, store: ConnectionStore, config:
   private def deleteConnection(req: Request[IO], id: UUID): IO[Response[IO]] =
     interactive(req)(u => conns.disconnect(u.id, id).ifM(NoContent(), err(ErrorCode.ConnectionNotFound)))
 
+  /**
+   * ツールを読み直す. システムとして覚える一覧（全員の前提に出るもの）を入れ替えるのは管理者だけ
+   * （権限の小さい人の読み直しで、全員の「できること」が減らないように）. ほかの人は、自分の覚えだけを捨てて数を返す.
+   */
   private def postConnectionRefresh(req: Request[IO], id: UUID): IO[Response[IO]] =
     authed(req)(u =>
       service(id)(s =>
         conns.token(u.id, s.id).flatMap {
           case None => err(ErrorCode.NotConnected)
           case Some(t) =>
-            conns.forget(u.id, s.id) *> conns.learnTools(s, t).attempt.flatMap {
+            conns.forget(u.id, s.id) *> conns.learnTools(s, t, system = u.isAdmin).attempt.flatMap {
               case Right(ts) => Ok(Json.obj("tools" -> ts.size.asJson))
               case Left(e) => err(ErrorCode.ToolListFailed, s"ツールを読めませんでした: ${skakapo.core.Text.errMsg(e, 300)}")
             }
@@ -120,4 +124,22 @@ final class ConnectionRoutes(conns: Connections, store: ConnectionStore, config:
   private def page(code: ErrorCode, detail: String | Null = null): IO[Response[IO]] =
     HtmlPage.error("連携できませんでした", code, "/connections", "連携の画面へ戻る", detail)
 
+}
+
+object ConnectionRoutes {
+
+  /**
+   * 利用者に見せるサービス（画面に要る項目だけ）. 内部の URL・OAuth の設定・管理者向けの決まり・専用アカウントの名前・ツールは返さない
+   * （mcpUrl は「MCP があるか」だけが分かるよう、あれば仮の値にする）.
+   */
+  def forUser(s: ServiceDto): ServiceDto =
+    s.copy(
+      baseUrl = "",
+      mcpUrl = if s.mcpUrl.nonEmpty then "mcp" else "",
+      notes = "",
+      oauth = OAuthConfig(),
+      tools = Nil,
+      toolsUpdatedAt = None,
+      agentAccount = ""
+    )
 }

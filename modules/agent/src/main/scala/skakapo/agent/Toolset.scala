@@ -15,11 +15,35 @@ final case class Linked(service: ServiceDto, token: String, tools: List[McpTool]
 final case class ToolOutcome(out: Out, links: List[LinkDto] = Nil)
 
 /**
+ * ツールの実行の前の承認の決まり.
+ *  - required: 書き込み・送信・削除のツールに、利用者の承認を求める（既定. 管理者が外せる）
+ *  - autoApprove: 管理者が承認なしでよいとしたツール（名前、または <キー>__*）
+ *  - granted: 利用者がこの会話で「以後は確かめない」としたツール
+ * autoApprove・granted は、エージェント専用アカウントで使うツールには効かない（利用者の権限より広いことがあるため）.
+ */
+final case class ApprovalPolicy(required: Boolean = true,
+                                autoApprove: Set[String] = Set.empty,
+                                granted: Set[String] = Set.empty) {
+  private def listed(xs: Set[String], name: String): Boolean =
+    xs.contains(name) || ToolNames.split(name).exists((k, _) => xs.contains(s"${k}__*"))
+
+  /** 承認を省いてよいか（viaAgent: エージェント専用アカウントで使うツール）. */
+  def skip(name: String, viaAgent: Boolean): Boolean =
+    !required || (!viaAgent && (listed(autoApprove, name) || listed(granted, name)))
+}
+
+object ApprovalPolicy {
+  def of(a: AgentSettings, granted: Set[String]): ApprovalPolicy =
+    ApprovalPolicy(a.requireApproval, a.autoApproveTools.map(_.trim).filter(_.nonEmpty).toSet, granted)
+}
+
+/**
  * 1回の実行で Claude に渡すツール.
  *  - 各サービスの MCP のツール（<キー>__<ツール>. 利用者のトークンで呼ぶ）
  *  - リポジトリの作業（取り出す・探す・ファイルの表示と編集（Anthropic の text editor）・差分・commit と push・プルリクエスト）
  *  - record_link（作ったものを画面に残す）
  * allowWrites が false なら、参照のツールだけにする（管理者の設定）.
+ * 書き込み・送信・削除のツールは、approval で承認が要ると分かれば、実行の前に利用者の承認を待つ（Runner が止める）.
  */
 final class Toolset(linked: List[Linked],
                     repos: List[RepositoryDto],
@@ -32,7 +56,8 @@ final class Toolset(linked: List[Linked],
                     onTitle: Option[String => IO[Unit]] = None,
                     linkHosts: Set[String] = Set.empty,
                     clouds: List[(CloudCredentialDto, String)] = Nil,
-                    cloudClients: Option[CloudClients] = None) {
+                    cloudClients: Option[CloudClients] = None,
+                    approvals: ApprovalPolicy = ApprovalPolicy()) {
 
   private val repoNames = repos.map(_.name)
   private def repo(a: ACursor): Either[String, RepositoryDto] =
@@ -180,8 +205,40 @@ final class Toolset(linked: List[Linked],
 
   // ---------------------------------------------------------------- 実行
 
-  private def needWrite(name: String): Option[Out] =
-    Option.when(!allowWrites && builtins.exists(b => b.name == name && b.write))(Out.err("管理者の設定で、書き込みのツールは使えません"))
+  private def needWrite(name: String, input: Json): Option[Out] =
+    Option.when(!allowWrites &&
+      (builtins.exists(b => b.name == name && b.write) ||
+        (name == Toolset.Editor && !input.hcursor.get[String]("command").contains("view"))))(
+      Out.err("管理者の設定で、書き込みのツールは使えません（ファイルは view で見るだけ）")
+    )
+
+  // ---------------------------------------------------------------- 承認
+
+  /** 承認が要る組み込みのツールと、その理由（cloud_request は GET・HEAD 以外）. */
+  private def builtinReason(name: String, input: Json): Option[String] = name match {
+    case "commit_and_push" => Some("リポジトリに push します")
+    case "create_pull_request" => Some("プルリクエストを出します")
+    case "comment_pull_request" => Some("プルリクエストにコメントします")
+    case "cloud_request" =>
+      val m = input.hcursor.get[String]("method").getOrElse("GET").toUpperCase
+      Option.when(m != "GET" && m != "HEAD")(s"クラウドの API に $m を送ります")
+    case _ => None
+  }
+
+  /**
+   * 実行の前に利用者の承認が要るなら、その理由. 書き込み・送信・削除をしうるツール（組み込みの push・プルリクエスト・クラウドの変更、
+   * MCP の読み取り専用でないもの・destructiveHint・openWorldHint）が対象. 知らないツールは承認を求めない（実行してもエラーになる）.
+   */
+  def approval(name: String, input: Json): Option[String] =
+    builtinReason(name, input) match {
+      case Some(r) => Option.unless(approvals.skip(name, viaAgent = false))(r)
+      case None =>
+        mcpTools.find(_._1 == name).flatMap((_, l, t) =>
+          ToolRisk.reason(t.info).filterNot(_ => approvals.skip(name, l.viaAgent)).map(r =>
+            if l.viaAgent then s"$r（エージェント専用アカウントで動きます）" else r
+          )
+        )
+    }
 
   /** 書き込みに使うリポジトリと認証（共有アカウント、なければ利用者の GitHub の連携. 短い期限のトークンは使う直前に取り直す）. */
   private def repoWithCreds(a: ACursor): IO[Either[String, (RepositoryDto, RepoCreds)]] =
@@ -195,18 +252,19 @@ final class Toolset(linked: List[Linked],
   private def withCreds(a: ACursor)(f: (RepositoryDto, RepoCreds) => IO[ToolOutcome]): IO[ToolOutcome] =
     repoWithCreds(a).flatMap(_.fold(e => IO.pure(ToolOutcome(Out.err(e))), f.tupled))
 
-  /** record_link に残せるのは、登録したサービス・リポジトリのホストの URL だけ（外のサイトへ誘導させない）. */
-  private def linkAllowed(u: String): Boolean = Links.host(u).exists(h => linkHosts.isEmpty || linkHosts.contains(h))
+  /** record_link に残せるのは、登録したサービス・リポジトリのホストの URL だけ（外のサイトへ誘導させない. 登録がなければ残さない）. */
+  private def linkAllowed(u: String): Boolean = Links.host(u).exists(linkHosts.contains)
 
-  /** 共有アカウントのときは、だれの依頼かをコミットとプルリクエストに残す. */
-  private val requestedBy: String = s"Requested-by: ${requester._1} <${requester._2}>"
-  private val viaSkakapo: String = s"\n\n---\nskakapo 経由の依頼（依頼者: ${requester._1}）"
-  private def authorOf(c: RepoCreds): (String, String) = c.author.getOrElse(requester)
+  /** 共有アカウントのときは、だれの依頼かをコミットとプルリクエストに残す（IdP の名前に改行があっても、別の行を足させない）. */
+  private val who: (String, String) = (Prompt.oneLine(requester._1, 100), Prompt.oneLine(requester._2, 200))
+  private val requestedBy: String = s"Requested-by: ${who._1} <${who._2}>"
+  private val viaSkakapo: String = s"\n\n---\nskakapo 経由の依頼（依頼者: ${who._1}）"
+  private def authorOf(c: RepoCreds): (String, String) = c.author.getOrElse(who)
 
   def run(name: String, input: Json): IO[ToolOutcome] = {
     val a = input.hcursor
-    needWrite(name).map(o => IO.pure(ToolOutcome(o))).getOrElse(name match {
-      case "str_replace_based_edit_tool" => ws.textEditor(a).map(ToolOutcome(_))
+    needWrite(name, input).map(o => IO.pure(ToolOutcome(o))).getOrElse(name match {
+      case Toolset.Editor => ws.textEditor(a).map(ToolOutcome(_))
       case "checkout_repository" =>
         IO.pure(repo(a)).flatMap(_.fold(
           e => IO.pure(Out.err(e)),
@@ -321,6 +379,12 @@ final class Toolset(linked: List[Linked],
         }
     })
   }
+}
+
+object Toolset {
+
+  /** Anthropic の text editor のツールの名前. */
+  val Editor = "str_replace_based_edit_tool"
 }
 
 object Links {

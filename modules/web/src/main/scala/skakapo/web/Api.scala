@@ -44,6 +44,10 @@ object Api extends sbirds.web.ApiBase {
   def say(id: UUID, text: String, attachments: List[UUID] = Nil): Future[Unit] =
     post[Json](s"/api/sessions/$id/messages", MessageReq(text, attachments).asJson).map(_ => ())
   def cancel(id: UUID): Future[Unit] = post[Json](s"/api/sessions/$id/cancel").map(_ => ())
+
+  /** ツールの実行を承認・却下する（always: この会話では以後は確かめない）. */
+  def decide(id: UUID, toolUseId: String, approve: Boolean, always: Boolean = false): Future[Unit] =
+    post[Json](s"/api/sessions/$id/approvals/${enc(toolUseId)}", ApprovalReq(approve, always).asJson).map(_ => ())
   def archive(id: UUID, archived: Boolean): Future[Unit] =
     patch[Json](s"/api/sessions/$id", Json.obj("archived" -> archived.asJson)).map(_ => ())
   def deleteSession(id: UUID): Future[Unit] = delete(s"/api/sessions/$id")
@@ -103,6 +107,8 @@ object Api extends sbirds.web.ApiBase {
   def adminUsers(): Future[List[AdminUserDto]] = get[List[AdminUserDto]]("/api/admin/users")
   def assignGroup(userId: UUID, groupId: Option[UUID]): Future[Unit] =
     put[Json](s"/api/admin/users/$userId/group", AssignGroupReq(groupId).asJson).map(_ => ())
+  def setUserDisabled(userId: UUID, disabled: Boolean): Future[Unit] =
+    put[Json](s"/api/admin/users/$userId/disabled", DisableUserReq(disabled).asJson).map(_ => ())
 
   def cloudCredentials(): Future[List[CloudCredentialDto]] =
     get[List[CloudCredentialDto]]("/api/admin/cloud-credentials")

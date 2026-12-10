@@ -65,9 +65,10 @@ final class Runner(sessions: SessionStore,
       }
     ).map(xs => (xs.flatMap(_._1), xs.flatMap(_._2).headOption, xs.flatMap(_._3)))
 
-  private def repair(ms: List[MessageParam]): List[MessageParam] = {
+  /** 結果のない tool_use に結果を補う（texts は tool_use の ID ごとの文. 利用者が却下したものなど）. */
+  private def repair(ms: List[MessageParam], texts: Map[String, String] = Map.empty): List[MessageParam] = {
     val enc = Jsons.encodeTranscript(ms)
-    val fixed = Transcript.repair(enc)
+    val fixed = Transcript.repair(enc, texts)
     if fixed == enc then ms else Jsons.decodeTranscript(fixed)
   }
 
@@ -95,7 +96,7 @@ final class Runner(sessions: SessionStore,
               box.flatMap(_.decrypt(enc)).map { secret =>
                 val api = GitHosts.apiFor(a.provider, a.apiUrl, r.url)
                 val author = Option.when(a.authorName.nonEmpty)(a.authorName ->
-                  (if a.authorEmail.nonEmpty then a.authorEmail else "skakapo@localhost"))
+                  (if a.authorEmail.nonEmpty then a.authorEmail else Runner.NoEmail))
                 val base = RepoCreds(
                   a.provider,
                   api,
@@ -142,6 +143,8 @@ final class Runner(sessions: SessionStore,
       case Some(s) =>
         users.find(s.userId).flatMap {
           case None => IO.pure((RunStatus.Failed, Some("利用者が見つかりません")))
+          // 管理者が止めた利用者の実行は動かさない（止めたときに待っていた実行・ノードが引き継いだ実行も）
+          case Some(u) if u.disabled => fail(s, "この利用者は管理者に止められているため、作業できません。")
           case Some(u) => Telemetry.withUser(
               u.id.toString,
               u.name
@@ -158,17 +161,22 @@ final class Runner(sessions: SessionStore,
         for {
           k0 <- knowledge
           group <- config.userGroups.map(UserGroups.resolve(u.groupId, u.idpGroups, _))
-          // クラウドの資格情報: この利用者が使えるもので、秘密を復号できたものだけ（前提にも、それだけを書く）
+          // クラウドの資格情報: この利用者が使えるもので、秘密を復号できたものだけ（前提にも、それだけを書く）.
+          // 管理者だけの資格情報は、画面から入れた実行にだけ渡す（API トークン・MCP から入れた実行には渡さない. 管理の API と同じ扱い）
           cloud <-
-            config.enabledCloudCredentialsWithSecret.map(_.filter(_._1.usableBy(u.isAdmin, group.map(_.id))).flatMap(
-              (c, enc) => box.flatMap(_.decrypt(enc)).map(c -> _)
-            ))
+            config.enabledCloudCredentialsWithSecret.map(_.filter(_._1.usableBy(
+              u.isAdmin && !r.viaToken,
+              group.map(_.id)
+            )).flatMap((c, enc) => box.flatMap(_.decrypt(enc)).map(c -> _)))
           k = k0.copy(clouds = cloud.map(_._1))
           rt <- config.requestType(s.requestType)
           all = k.services.map(_._1)
           lk <- linked(u.id, all)
           (ls, git, broken) = lk
-          ms0 <- sessions.transcript(s.id).map(Jsons.decodeTranscript)
+          raw <- sessions.transcript(s.id)
+          decided <- sessions.approvals(s.id)
+          granted <- sessions.approvedTools(s.id)
+          ms0 = Jsons.decodeTranscript(raw)
           uctx <- config.userContext(u.id)
           _ <- sessions.event(
             s.id,
@@ -194,12 +202,13 @@ final class Runner(sessions: SessionStore,
             creds,
             hosts,
             mcp,
-            (u.name, u.email.getOrElse("skakapo@localhost")),
+            (u.name, u.email.getOrElse(Runner.NoEmail)),
             k.agent.allowWrites,
             onTitle,
             linkHosts,
             cloud,
-            Some(clouds)
+            Some(clouds),
+            ApprovalPolicy.of(k.agent, granted)
           )
           connected = ls.filterNot(_.viaAgent).map(_.service.name) ++ git.map(_._1.name).toList
           viaAgent = ls.filter(_.viaAgent).map(l =>
@@ -222,10 +231,15 @@ final class Runner(sessions: SessionStore,
               group
             ))
           )
-          ms = repair(ms0)
+          // 承認を待って止めた実行の続き: 最後の tool_use に結果がなく、その承認の記録がある
+          pending = Transcript.trailingCalls(raw)
+          resume = pending.exists(c => decided.contains(c.id))
+          rejected = decided.collect { case (id, a) if a.decision == Approval.Rejected => id -> Runner.RejectedText }
+          ms = if resume then repair(ms0.init, rejected) :+ ms0.last else repair(ms0, rejected)
           // 修復した（結果のない tool_use を補った）ときは全体を書き直す. 以後は末尾に足すだけ
-          res <- (if ms eq ms0 then IO.pure(true)
+          res <- (if ms.length == ms0.length && ms.zip(ms0).forall(_ eq _) then IO.pure(true)
                   else sessions.saveTranscript(s.id, Jsons.encodeTranscript(ms), r.id, node)).flatMap {
+            case true if resume => useTools(cl, k.agent, s, r, system, tools, ms, pending, 0, cancelled, decided)
             case true => loop(cl, k.agent, s, r, system, tools, ms, 0, cancelled)
             case false => IO.pure((RunStatus.Cancelled, None))
           }
@@ -248,10 +262,16 @@ final class Runner(sessions: SessionStore,
         note(s, "note", s"1回の実行のターンの上限（${a.maxTurns}）に達したので止めました。続けるには返事をしてください。")
           .as((RunStatus.Done, None))
       case false =>
-        // 送る前に、今月のクレジット（全体の予算・この利用者の上限）が残っているか確かめる
-        credits.blocked(s.userId, a).flatMap {
-          case Some(msg) => fail(s, msg)
-          case None => turnOnce(cl, a, s, r, system, tools, ms, turn, cancelled)
+        // 送る前に、今月のクレジット（全体の予算・この利用者の上限）と、この実行の費用の上限を確かめる
+        (credits.blocked(s.userId, a), sessions.runCost(r.id)).flatMapN {
+          case (Some(msg), _) => fail(s, msg)
+          case (None, cost) if a.maxRunCostUsd.exists(cost >= _) =>
+            note(
+              s,
+              "note",
+              s"1回の実行の費用の上限（${Usd.fmt(a.maxRunCostUsd.getOrElse(0.0))}）に達したので止めました。続けるには返事をしてください。"
+            ).as((RunStatus.Done, None))
+          case _ => turnOnce(cl, a, s, r, system, tools, ms, turn, cancelled)
         }
     }
 
@@ -307,46 +327,16 @@ final class Runner(sessions: SessionStore,
             )
             res <- t.stop match {
               case Some(StopReason.TOOL_USE) =>
-                val uses = m.content().asScala.toList.flatMap(_.toolUse().toScala)
-                uses.traverse { tu =>
-                  val input = Jsons.fromJsonValue(tu._input())
-                  for {
-                    _ <- sessions.event(
-                      s.id,
-                      "tool_call",
-                      Json.obj("id" -> tu.id().asJson, "name" -> tu.name().asJson, "input" -> input)
-                    )
-                    o <- cancelled.ifM(
-                      IO.pure(ToolOutcome(Out.err("利用者が止めたので、実行しませんでした"))),
-                      Telemetry.span("agent.tool", "tool" -> tu.name())(tools.run(tu.name(), input)).handleError(e =>
-                        ToolOutcome(Out.err(s"ツールの実行に失敗しました（${e.getClass.getSimpleName}: ${Text.errMsg(e, 300)}）"))
-                      )
-                    )
-                    _ <- Metrics.count(
-                      "skakapo.tools.calls",
-                      "tool" -> ToolNames.split(tu.name()).fold(tu.name())(_._1 + "__*"),
-                      "error" -> o.out.isError.toString
-                    )
-                    _ <- sessions.event(
-                      s.id,
-                      "tool_result",
-                      Json.obj(
-                        "id" -> tu.id().asJson,
-                        "name" -> tu.name().asJson,
-                        "text" -> Text.clip(o.out.text, 4000).asJson,
-                        "isError" -> o.out.isError.asJson
-                      )
-                    )
-                    _ <- o.links.traverse_(sessions.addLink(s.id, _))
-                  } yield ContentBlockParam.ofToolResult(
-                    ToolResultBlockParam.builder().toolUseId(tu.id()).content(Text.clip(o.out.text, MaxResultChars))
-                      .isError(o.out.isError).build()
+                val calls = m.content().asScala.toList.flatMap(_.toolUse().toScala).map(tu =>
+                  ToolCall(tu.id(), tu.name(), Jsons.fromJsonValue(tu._input()))
+                )
+                calls.traverse_(c =>
+                  sessions.event(
+                    s.id,
+                    "tool_call",
+                    Json.obj("id" -> c.id.asJson, "name" -> c.name.asJson, "input" -> c.input)
                   )
-                }.flatMap { results =>
-                  val user = MessageParam.ofUserOfContentBlockParams(results.asJava)
-                  val withResults = next :+ user
-                  guarded(append(user))(loop(cl, a, s, r, system, tools, withResults, turn + 1, cancelled))
-                }
+                ) *> useTools(cl, a, s, r, system, tools, next, calls, turn, cancelled, Map.empty)
               case Some(StopReason.PAUSE_TURN) => loop(cl, a, s, r, system, tools, next, turn + 1, cancelled)
               case Some(StopReason.MAX_TOKENS) =>
                 // 途中で切れた tool_use には結果を補ってから、続きを頼む（tool_use の次に結果がないと API が断る）
@@ -372,6 +362,86 @@ final class Runner(sessions: SessionStore,
     }
   }
 
+  /**
+   * ツールを実行し、結果をまとめて1つの利用者の発言として足して次へ進む（next は tool_use で終わる会話）.
+   * 承認の要るツールがあり、まだ決まっていなければ、どれも実行せずに承認を求めて止める（返事待ち. 承認・却下で続きの実行が入る）.
+   * 却下したもの・入力が承認したときと違うものは実行せず、その旨を結果にする. 承認したものは、実行し始めたことを記録してから動かす.
+   */
+  private def useTools(cl: Llm,
+                       a: AgentSettings,
+                       s: AgentSession,
+                       r: Run,
+                       system: List[TextBlockParam],
+                       tools: Toolset,
+                       next: List[MessageParam],
+                       calls: List[ToolCall],
+                       turn: Int,
+                       cancelled: IO[Boolean],
+                       decided: Map[String, Approval]): IO[(String, Option[String])] = {
+    val node = r.node.getOrElse("")
+    val need = calls.flatMap(c => tools.approval(c.name, c.input).map(c -> _))
+    val waiting = need.filter((c, _) => decided.get(c.id).forall(_.decision == Approval.Pending))
+    if waiting.nonEmpty then
+      sessions.requestApprovals(s.id, waiting.map((c, why) => (c.id, c.name, c.input, why)), r.id, node).flatMap {
+        case false => Log.report(ErrorCode.RunLost, s"run ${r.id} on $node").as((RunStatus.Cancelled, None))
+        case true =>
+          waiting.traverse_((c, why) => note(s, "note", s"「${c.name}」を実行してよいか、承認を待っています（$why）")) *>
+            Metrics.count("skakapo.tools.approval_requested").as((RunStatus.Done, None))
+      }
+    else {
+      val needs = need.map(_._1.id).toSet
+      calls.traverse { c =>
+        val held: Option[String] =
+          if !needs.contains(c.id) then None
+          else
+            decided.get(c.id) match {
+              case Some(x) if x.decision == Approval.Approved && Runner.sameInput(x.input, c.input) && !x.executed =>
+                None
+              case Some(x) if x.decision == Approval.Approved && x.executed => Some(Runner.UnknownText)
+              case _ => Some(Runner.RejectedText)
+            }
+        for {
+          o <- cancelled.ifM(
+            IO.pure(ToolOutcome(Out.err("利用者が止めたので、実行しませんでした"))),
+            held match {
+              case Some(why) => IO.pure(ToolOutcome(Out.err(why)))
+              case None =>
+                IO.whenA(needs.contains(c.id))(sessions.markExecuted(s.id, c.id)) *>
+                  Telemetry.span("agent.tool", "tool" -> c.name)(tools.run(c.name, c.input)).handleError(e =>
+                    ToolOutcome(Out.err(s"ツールの実行に失敗しました（${e.getClass.getSimpleName}: ${Text.errMsg(e, 300)}）"))
+                  )
+            }
+          )
+          _ <- Metrics.count(
+            "skakapo.tools.calls",
+            "tool" -> ToolNames.split(c.name).fold(c.name)(_._1 + "__*"),
+            "error" -> o.out.isError.toString
+          )
+          _ <- sessions.event(
+            s.id,
+            "tool_result",
+            Json.obj(
+              "id" -> c.id.asJson,
+              "name" -> c.name.asJson,
+              "text" -> Text.clip(o.out.text, 4000).asJson,
+              "isError" -> o.out.isError.asJson
+            )
+          )
+          _ <- o.links.traverse_(sessions.addLink(s.id, _))
+        } yield ContentBlockParam.ofToolResult(
+          ToolResultBlockParam.builder().toolUseId(c.id).content(Text.clip(o.out.text, MaxResultChars))
+            .isError(o.out.isError).build()
+        )
+      }.flatMap { results =>
+        val user = MessageParam.ofUserOfContentBlockParams(results.asJava)
+        sessions.appendTranscript(s.id, Jsons.encodeTranscript(List(user)), r.id, node).flatMap {
+          case true => loop(cl, a, s, r, system, tools, next :+ user, turn + 1, cancelled)
+          case false => Log.report(ErrorCode.RunLost, s"run ${r.id} on $node").as((RunStatus.Cancelled, None))
+        }
+      }
+    }
+  }
+
   /** 失敗を会話に書き、終わった状態にする. */
   private def fail(s: AgentSession, msg: String): IO[(String, Option[String])] =
     sessions.event(s.id, "error", Json.obj("text" -> msg.asJson)).as((RunStatus.Failed, Some(msg)))
@@ -394,14 +464,29 @@ final class Runner(sessions: SessionStore,
     if status == RunStatus.Cancelled then IO.unit
     else
       push.traverse_(p =>
-        p.send(
-          s.userId,
-          PushMessage(
-            if status == RunStatus.Failed then s"⚠️ ${s.title}" else s"✅ ${s.title}",
-            if status == RunStatus.Failed then "エージェントの作業が失敗しました" else "エージェントが返事をしました",
-            s"/sessions/${s.id}",
-            Some(s"session-${s.id}")
+        sessions.pendingApprovals(s.id).map(_.nonEmpty).flatMap(waiting =>
+          p.send(
+            s.userId,
+            PushMessage(
+              if status == RunStatus.Failed then s"⚠️ ${s.title}" else s"✅ ${s.title}",
+              if status == RunStatus.Failed then "エージェントの作業が失敗しました"
+              else if waiting then "ツールの実行の承認を待っています"
+              else "エージェントが返事をしました",
+              s"/sessions/${s.id}",
+              Some(s"session-${s.id}")
+            )
           )
         ).handleError(_ => ())
       )
+}
+
+object Runner {
+
+  /** メールアドレスが分からないときの、コミットの作者のメール. */
+  val NoEmail = "skakapo@localhost"
+
+  /** 承認したときと同じ入力か（DB の jsonb はキーの順を変えるので、並べ直して比べる）. */
+  def sameInput(a: Json, b: Json): Boolean = a.noSpacesSortKeys == b.noSpacesSortKeys
+  val RejectedText = "利用者が、このツールの実行を承認しませんでした（実行していません）。別の方法を考えるか、利用者に確かめてください。"
+  val UnknownText = "処理の途中で止まったため、このツールの結果は分かりません。必要なら確かめ直してください。"
 }

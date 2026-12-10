@@ -29,6 +29,19 @@ object Markdown {
     s"""<a href="$href" target="_blank" rel="noopener noreferrer">$label</a>"""
   private def q(s: String) = java.util.regex.Matcher.quoteReplacement(s)
 
+  private val hostRe = "^https?://([^/?#:@]+)".r
+
+  /**
+   * 文字を付けたリンク（[文字](URL)）. 文字と行き先が違って見えても分かるよう、文字に行き先のホストが含まれていなければ、後ろにホストを添える
+   * （返事に仕込まれたリンクで、思わぬ所へ情報を送らされないように）.
+   */
+  private def labeled(href: String, label: String) = {
+    val host = hostRe.findFirstMatchIn(href).map(_.group(1).toLowerCase).getOrElse("")
+    val shown =
+      if (host.isEmpty || label.toLowerCase.contains(host)) "" else s""" <span class="link-host">($host)</span>"""
+    a(href, label) + shown
+  }
+
   /**
    * 1行の中. コードの中は飾らない. 太字などがコードをまたいでもよいよう、先にコードを目印（\u0001番号\u0002）に置き換えてから
    * 行全体に書式をかけ、最後にコードを戻す.
@@ -41,7 +54,7 @@ object Markdown {
       if (i % 2 == 1 && i < parts.size - 1) { codes += s"<code>${esc(p)}</code>"; s"\u0001${codes.size - 1}\u0002" }
       else esc(p.replace("\u0001", "").replace("\u0002", ""))
     }.mkString
-    val links = linkRe.replaceAllIn(text, m => q(a(m.group(2), m.group(1))))
+    val links = linkRe.replaceAllIn(text, m => q(labeled(m.group(2), m.group(1))))
     // リンクを作った行（<a ）は、その中の URL を二重にリンクにしないよう自動リンクはしない
     val bare = if (links.contains("<a ")) links else urlRe.replaceAllIn(links, m => q(a(m.group(1), m.group(1))))
     val b = boldRe.replaceAllIn(bare, m => q(s"<strong>${m.group(1)}</strong>"))

@@ -58,6 +58,11 @@ class MarkdownSpec extends FunSuite {
       "[PR](https://github.com/o/r/pull/1)"
     ).contains("""<a href="https://github.com/o/r/pull/1" target="_blank" rel="noopener noreferrer">PR</a>"""))
     assert(!Markdown.fmtInline("[x](javascript:alert(1))").contains("<a "))
+    // 文字と行き先のホストが違うリンクは、ホストを添える（文字にホストがあれば添えない）
+    assert(Markdown.fmtInline(
+      "[PR](https://evil.example/x?d=secret)"
+    ).contains("""</a> <span class="link-host">(evil.example)</span>"""))
+    assert(!Markdown.fmtInline("[github.com の PR](https://github.com/o/r/pull/1)").contains("link-host"))
     assert(Markdown.fmtInline("見て https://example.com/a。").contains(""">https://example.com/a</a>。"""))
   }
 

@@ -183,7 +183,8 @@ class FlowSpec extends munit.CatsEffectSuite {
           box,
           true,
           sess,
-          creditStore
+          creditStore,
+          devUrls = false
         ).routes
     } yield Env(ApiRoutes(None, users, sess, apiCfg, routes).orNotFound, xa)
   )
@@ -267,11 +268,11 @@ class FlowSpec extends munit.CatsEffectSuite {
           "skea",
           "skea",
           ServiceKind.Sbirds,
-          "http://skea.test",
-          "http://skea.test/mcp",
+          "https://skea.test",
+          "https://skea.test/mcp",
           "プロジェクト管理",
           "起票は SKEA へ",
-          OAuthConfig("http://skea.test/oauth/authorize", "http://skea.test/oauth/token", "skakapo", "read write"),
+          OAuthConfig("https://skea.test/oauth/authorize", "https://skea.test/oauth/token", "skakapo", "read write"),
           Some("skakapo-secret-0123456789"),
           enabled = true,
           position = 1
@@ -365,24 +366,65 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ = assertEquals((s.title, s.titleAuto), ("期限順に並ばない", true))
       // ほかの人には見えない
       _ <- call(other, Method.GET, s"/api/sessions/${s.id}").map(r => assertEquals(r.status, Status.NotFound))
-      // ノード（WorkerPool）が実行を取り、返事をするまで待つ
+      // ノード（WorkerPool）が実行を取る. skea__create_task は読み取り専用でないので、実行の前に承認を待って止まる
+      held <- (json(user, Method.GET, s"/api/sessions/${s.id}/events?after=0&wait=2").map(_.as[EventsDto].toOption.get)
+        .flatMap(d =>
+          if d.approvals.nonEmpty && d.run.exists(_.status == "done") then IO.pure(Some(d))
+          else IO.sleep(300.millis).as(None)
+        ))
+        .untilDefinedM.timeout(60.seconds)
+      _ = assertEquals(held.approvals.map(a => (a.toolUseId, a.name)), List(("toolu_1", "skea__create_task")))
+      _ = assertEquals(held.approvals.map(_.input), List(Json.obj("title" -> "並び順".asJson)))
+      _ = assertEquals(held.session.status, SessionStatus.Idle)
+      // 承認するまで、skea の書き込みのツールは呼ばない
+      _ = assert(calls.isEmpty, calls)
+      // ほかの人は承認できない
+      _ <- json(
+        other,
+        Method.POST,
+        s"/api/sessions/${s.id}/approvals/toolu_1",
+        Some(ApprovalReq(approve = true).asJson),
+        Status.NotFound
+      )
+      _ <- json(
+        user,
+        Method.POST,
+        s"/api/sessions/${s.id}/approvals/toolu_x",
+        Some(ApprovalReq(approve = true).asJson),
+        Status.Conflict
+      )
+      // 本人が承認すると、続きの実行が入り、ツールを実行して返事をするまで進む
+      ok <-
+        json(user, Method.POST, s"/api/sessions/${s.id}/approvals/toolu_1", Some(ApprovalReq(approve = true).asJson))
+      _ = assertEquals(ok.hcursor.get[Boolean]("resumed"), Right(true))
       done <- (json(user, Method.GET, s"/api/sessions/${s.id}/events?after=0&wait=2").map(_.as[EventsDto].toOption.get)
         .flatMap(d =>
-          if d.session.status == SessionStatus.Idle && d.events.exists(_.kind == "assistant") &&
-            d.run.exists(_.status == "done")
+          if d.session.status == SessionStatus.Idle && d.events.exists(e =>
+              e.kind == "assistant" && e.data.hcursor.get[String]("text").contains("SKEA-7 を起票しました。")
+            ) && d.run.exists(_.status == "done")
           then IO.pure(Some(d))
           else IO.sleep(300.millis).as(None)
         ))
         .untilDefinedM.timeout(60.seconds)
+      _ = assert(done.approvals.isEmpty)
+      // 決めたものは、もう一度は決められない
+      _ <- json(
+        user,
+        Method.POST,
+        s"/api/sessions/${s.id}/approvals/toolu_1",
+        Some(ApprovalReq(approve = false).asJson),
+        Status.Conflict
+      )
       kinds = done.events.map(_.kind)
       _ = assert(kinds.contains("tool_call") && kinds.contains("tool_result"), kinds)
       _ = assert(done.events.exists(e =>
         e.kind == "assistant" && e.data.hcursor.get[String]("text").contains("SKEA-7 を起票しました。")
       ))
       _ = assertEquals(done.session.links, List(LinkDto("SKEA-7 の不具合", "https://skea.test/t/SKEA-7")))
-      _ = assertEquals(done.run.map(r => (r.turns, r.node)), Some((4, Some("node-a"))))
+      // 承認の前の実行（2ターン）と、承認のあとの続き（2ターン）
+      _ = assertEquals(done.run.map(r => (r.turns, r.node)), Some((2, Some("node-a"))))
       // 使用量: この依頼のすべての実行の合計（4ターン. 費用は単価から計算）
-      _ = assertEquals(done.usage.map(u => (u.runs, u.turns, u.inputTokens, u.outputTokens)), Some((1, 4, 400L, 80L)))
+      _ = assertEquals(done.usage.map(u => (u.runs, u.turns, u.inputTokens, u.outputTokens)), Some((2, 4, 400L, 80L)))
       _ = assert(done.usage.exists(_.costUsd > 0), done.usage)
       _ = assertEquals((done.session.title, done.session.titleAuto), ("期限の並び順の不具合", false)) // 決まったら、もう自動では変えない
       // 最初の発言に、添付の一覧と画像が入っている（Claude に渡る）. 画像は本人だけが見られる
@@ -423,6 +465,181 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ <- call(user, Method.DELETE, s"/api/connections/${skea.id}").map(r => assertEquals(r.status, Status.NoContent))
       cs3 <- json(user, Method.GET, "/api/connections").map(_.as[List[ConnectionDto]].toOption.get)
       _ = assert(cs3.find(_.service.key == "skea").exists(!_.connected))
+    } yield ()
+  }
+
+  test("ツールの承認: 返事を送ると、承認を待っていたものは却下になる. 承認は画面（Cookie）からだけ") {
+    for {
+      user <- login("承認を待つ人", admin = false)
+      s <- json(
+        user,
+        Method.POST,
+        "/api/sessions",
+        Some(StartReq("other", Map("description" -> "x")).asJson),
+        Status.Created
+      )
+        .map(_.as[SessionDto].toOption.get)
+      _ <- idle(user, s.id)
+      // 承認を待っている状態を作る（実行が承認を求めて止まったところ）
+      _ <- sql"""insert into tool_approval (session_id, tool_use_id, name, input, reason)
+                 values (${s.id}, 'toolu_wait', 'skea__create_task', '{"title":"x"}'::jsonb, '書き込み')""".update.run
+        .transact(fixture().xa)
+      d <- json(user, Method.GET, s"/api/sessions/${s.id}").map(_.as[EventsDto].toOption.get)
+      _ = assertEquals(d.approvals.map(_.toolUseId), List("toolu_wait"))
+      // 有効な書き込みの API トークン（Bearer）でも承認できない（画面からだけ）
+      tok <- json(user, Method.POST, "/api/tokens", Some(ApiTokenReq("自動化", "write", None).asJson), Status.Created)
+        .map(_.as[ApiTokenCreated].toOption.get)
+      _ <- fixture().app.run(Request[IO](Method.GET, uri"/api/me").putHeaders(
+        Authorization(Credentials.Token(AuthScheme.Bearer, tok.token))
+      )).map(r => assertEquals(r.status, Status.Ok))
+      denied <- fixture().app.run(Request[IO](
+        Method.POST,
+        Uri.unsafeFromString(s"/api/sessions/${s.id}/approvals/toolu_wait")
+      ).withEntity(ApprovalReq(approve = true).asJson).putHeaders(
+        Authorization(Credentials.Token(AuthScheme.Bearer, tok.token))
+      )).flatMap(r => r.as[Json].map(j => (r.status, j)))
+      _ = assertEquals(denied._1, Status.Forbidden, denied._2.noSpaces)
+      _ = assert(denied._2.noSpaces.contains("SKAKAPO-1003"), denied._2.noSpaces)
+      still <-
+        sql"select decision from tool_approval where session_id = ${s.id} and tool_use_id = 'toolu_wait'".query[String]
+          .unique.transact(fixture().xa)
+      _ = assertEquals(still, "pending")
+      _ <-
+        json(user, Method.POST, s"/api/sessions/${s.id}/messages", Some(MessageReq("やっぱりやめて").asJson), Status.Accepted)
+      dec <-
+        sql"select decision from tool_approval where session_id = ${s.id} and tool_use_id = 'toolu_wait'".query[String]
+          .unique.transact(fixture().xa)
+      _ = assertEquals(dec, "rejected")
+      _ <- idle(user, s.id)
+    } yield ()
+  }
+
+  test("利用者を止める: セッション・API トークン・連携を消し、ログインもできない. 自分は止められない. 戻せる") {
+    for {
+      admin <- login("管理者", admin = true)
+      user <- login("異動する人", admin = false)
+      me <- json(user, Method.GET, "/api/me").map(_.as[MeDto].toOption.get)
+      adminMe <- json(admin, Method.GET, "/api/me").map(_.as[MeDto].toOption.get)
+      tok <- json(user, Method.POST, "/api/tokens", Some(ApiTokenReq("自動化", "write", None).asJson), Status.Created)
+        .map(_.as[ApiTokenCreated].toOption.get)
+      skea <- json(admin, Method.GET, "/api/admin/services").map(_.as[List[ServiceDto]].toOption.get.find(_.key ==
+        "skea").get)
+      _ <-
+        sql"""insert into connection (user_id, service_id, token, refresh, scope, via) values (${me.id}, ${skea.id}, 'x', '', '', 'manual')
+                 on conflict do nothing""".update.run.transact(fixture().xa)
+      // 一般の利用者は止められない. 管理者は自分を止められない
+      _ <- json(
+        user,
+        Method.PUT,
+        s"/api/admin/users/${me.id}/disabled",
+        Some(DisableUserReq(true).asJson),
+        Status.Forbidden
+      )
+      _ <- json(
+        admin,
+        Method.PUT,
+        s"/api/admin/users/${adminMe.id}/disabled",
+        Some(DisableUserReq(true).asJson),
+        Status.BadRequest
+      )
+      _ <- call(admin, Method.PUT, s"/api/admin/users/${me.id}/disabled", Some(DisableUserReq(true).asJson)).map(r =>
+        assertEquals(r.status, Status.NoContent)
+      )
+      // セッションも API トークンも使えない. 連携のトークンは消えた
+      _ <- call(user, Method.GET, "/api/me").map(r => assertEquals(r.status, Status.Unauthorized))
+      _ <- fixture().app.run(Request[IO](Method.GET, uri"/api/me").putHeaders(
+        Authorization(Credentials.Token(AuthScheme.Bearer, tok.token))
+      )).map(r => assertEquals(r.status, Status.Unauthorized))
+      conns <- sql"select count(*) from connection where user_id = ${me.id}".query[Int].unique.transact(fixture().xa)
+      _ = assertEquals(conns, 0)
+      revoked <- sql"select count(*) from api_token where user_id = ${me.id} and revoked_at is null".query[Int].unique
+        .transact(fixture().xa)
+      _ = assertEquals(revoked, 0)
+      // ログインし直せない
+      _ <-
+        fixture().app.run(Request[IO](Method.POST, uri"/auth/dev-login").withEntity(Json.obj("name" -> "異動する人".asJson))
+          .putHeaders("X-Skakapo" -> "1")).map(r => assertEquals(r.status, Status.Forbidden))
+      // 管理画面の一覧には、止めた人も出る
+      us <- json(admin, Method.GET, "/api/admin/users").map(_.as[List[AdminUserDto]].toOption.get)
+      _ = assert(us.exists(u => u.user.id == me.id && u.disabled), us)
+      // 戻すとログインできる（連携はやり直し）
+      _ <- call(admin, Method.PUT, s"/api/admin/users/${me.id}/disabled", Some(DisableUserReq(false).asJson)).map(r =>
+        assertEquals(r.status, Status.NoContent)
+      )
+      again <- login("異動する人", admin = false)
+      _ <- call(again, Method.GET, "/api/me").map(r => assertEquals(r.status, Status.Ok))
+    } yield ()
+  }
+
+  test("管理者が入れる URL: https:// だけ. このサーバー自身・リンクローカルを指すものは断る") {
+    for {
+      admin <- login("管理者", admin = true)
+      svcs <- json(admin, Method.GET, "/api/admin/services").map(_.as[List[ServiceDto]].toOption.get)
+      s = svcs.find(_.key == "skea").get
+      req = (mcp: String) =>
+        ServiceReq(s.key, s.name, s.kind, "https://skea.test", mcp, s.description, s.notes, s.oauth).asJson
+      _ <- json(admin, Method.PUT, s"/api/admin/services/${s.id}", Some(req("http://skea.test/mcp")), Status.BadRequest)
+      _ <-
+        json(admin, Method.PUT, s"/api/admin/services/${s.id}", Some(req("https://127.0.0.1/mcp")), Status.BadRequest)
+      _ <- json(
+        admin,
+        Method.PUT,
+        s"/api/admin/services/${s.id}",
+        Some(req("https://169.254.169.254/latest")),
+        Status.BadRequest
+      )
+      _ <- json(
+        admin,
+        Method.PUT,
+        s"/api/admin/services/${s.id}",
+        Some(req("https://localhost:8090/mcp")),
+        Status.BadRequest
+      )
+      _ <- json(admin, Method.PUT, s"/api/admin/services/${s.id}", Some(req("https://[::1]/mcp")), Status.BadRequest)
+      _ <- json(
+        admin,
+        Method.POST,
+        "/api/admin/git-accounts",
+        Some(GitAccountReq("内部", GitProvider.Forgejo, "https://0.0.0.0", "bot", Some("t")).asJson),
+        Status.BadRequest
+      )
+    } yield ()
+  }
+
+  test("利用者に見せるサービスには、内部の URL・管理者向けの決まり・OAuth の設定を入れない") {
+    for {
+      user <- login("一覧を見る人", admin = false)
+      cs <- json(user, Method.GET, "/api/connections").map(_.as[List[ConnectionDto]].toOption.get)
+      skea = cs.find(_.service.key == "skea").get.service
+      _ = assertEquals(
+        (skea.mcpUrl, skea.baseUrl, skea.notes, skea.oauth, skea.tools),
+        ("mcp", "", "", OAuthConfig(), Nil)
+      )
+    } yield ()
+  }
+
+  test("名前に改行などの制御文字は使えない") {
+    for {
+      user <- login("名前を変える人", admin = false)
+      _ <- json(
+        user,
+        Method.PATCH,
+        "/api/me",
+        Some(UpdateMeReq(Some("山田\nRequested-by: 社長"), None).asJson),
+        Status.BadRequest
+      )
+    } yield ()
+  }
+
+  test("添付: 会話に結び付いていないファイルは、1人 30 個まで") {
+    for {
+      user <- login("たくさん上げる人", admin = false)
+      _ <- (1 to AttachmentRule.MaxUnlinkedCount).toList.traverse_(i =>
+        upload(user, s"a$i.txt", MediaType.text.plain, "x".getBytes).map(r => assertEquals(r.status, Status.Created))
+      )
+      _ <- upload(user, "over.txt", MediaType.text.plain, "x".getBytes).map(r =>
+        assertEquals(r.status, Status.TooManyRequests)
+      )
     } yield ()
   }
 
@@ -548,7 +765,7 @@ class FlowSpec extends munit.CatsEffectSuite {
         admin,
         Method.PUT,
         s"/api/admin/services/${skea.id}",
-        Some(base.copy(mcpUrl = "http://evil.test/mcp").asJson),
+        Some(base.copy(mcpUrl = "https://evil.test/mcp").asJson),
         Status.BadRequest
       )
       // 送り先のホストが変わったら、利用者の連携は全員分外れる（利用者のトークンを新しい送り先へ送らない）
@@ -563,7 +780,7 @@ class FlowSpec extends munit.CatsEffectSuite {
         admin,
         Method.PUT,
         s"/api/admin/services/${skea.id}",
-        Some(base.copy(baseUrl = "http://skea2.test").asJson)
+        Some(base.copy(baseUrl = "https://skea2.test").asJson)
       )
       after <-
         sql"select count(*) from connection where service_id = ${skea.id}".query[Int].unique.transact(fixture().xa)
@@ -581,7 +798,7 @@ class FlowSpec extends munit.CatsEffectSuite {
     val req = GitAccountReq(
       "app-bot",
       GitProvider.Github,
-      "http://skea.test",
+      "https://skea.test",
       "",
       Some(pem),
       "",

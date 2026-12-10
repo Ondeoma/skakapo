@@ -126,12 +126,15 @@ final class Mcp(http: Client[IO]) {
               val c = res.hcursor
               val tools = c.downField("tools").as[List[Json]].getOrElse(Nil).flatMap { t =>
                 val tc = t.hcursor
+                val ann = tc.downField("annotations")
                 tc.get[String]("name").toOption.map(name =>
                   McpTool(
                     ToolInfo(
                       name,
                       tc.get[String]("description").getOrElse(""),
-                      tc.downField("annotations").get[Boolean]("readOnlyHint").toOption
+                      ann.get[Boolean]("readOnlyHint").toOption,
+                      ann.get[Boolean]("destructiveHint").toOption,
+                      ann.get[Boolean]("openWorldHint").toOption
                     ),
                     tc.downField("inputSchema").focus.getOrElse(Json.obj("type" -> "object".asJson))
                   )

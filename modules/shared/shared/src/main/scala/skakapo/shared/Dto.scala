@@ -191,6 +191,10 @@ object AttachmentRule {
   val MaxTotalBytes = 20 * 1024 * 1024
   val MaxCount = 10
 
+  /** 1人が上げたまま、まだ会話に結び付けていないファイルの数と合計（DB を膨らませないため. 結び付かないものは1日で消す）. */
+  val MaxUnlinkedCount = 30
+  val MaxUnlinkedBytes = 100L * 1024 * 1024
+
   /** Claude が画像として読める形式と大きさ. */
   val ImageTypes: List[String] = List("image/png", "image/jpeg", "image/gif", "image/webp")
   val ImageMaxBytes = 5 * 1024 * 1024
@@ -214,11 +218,13 @@ final case class MessageReq(text: String, attachments: List[UUID] = Nil) derives
 /** 画面に出す出来事. kind: user / assistant / tool_call / tool_result / status / error / note. data は kind ごとの JSON. */
 final case class EventDto(id: Long, kind: String, data: Json, at: String) derives Encoder.AsObject, Decoder
 
+/** approvals は、承認を待っているツールの呼び出し. */
 final case class EventsDto(session: SessionDto,
                            events: List[EventDto],
                            run: Option[RunDto],
-                           usage: Option[UsageDto] = None)
-  derives Encoder.AsObject, Decoder
+                           usage: Option[UsageDto] = None,
+                           approvals: List[ApprovalDto] = Nil)
+  derives Encoder.AsObject, ConfiguredDecoder
 
 /** 会話の使用量（すべての実行の合計. 費用はドル）. */
 final case class UsageDto(costUsd: Double,
@@ -272,8 +278,36 @@ final case class OAuthConfig(authorizeUrl: String = "",
   def usable: Boolean = authorizeUrl.nonEmpty && tokenUrl.nonEmpty && clientId.nonEmpty
 }
 
-final case class ToolInfo(name: String, description: String, readOnly: Option[Boolean] = None) derives Encoder.AsObject,
-    Decoder
+/** MCP のツール. readOnly・destructive・openWorld は MCP の注釈（readOnlyHint・destructiveHint・openWorldHint. 宣言がなければ None）. */
+final case class ToolInfo(name: String,
+                          description: String,
+                          readOnly: Option[Boolean] = None,
+                          destructive: Option[Boolean] = None,
+                          openWorld: Option[Boolean] = None) derives Encoder.AsObject, ConfiguredDecoder
+
+/**
+ * ツールの実行の前に、利用者の承認が要るか. ツールの結果に仕込まれた指示（プロンプトインジェクション）で、
+ * 書き込み・外部への送信・削除が利用者の知らないうちに動かないよう、コードで止める.
+ */
+object ToolRisk {
+
+  /**
+   * MCP のツール: 読み取り専用と宣言していないもの（MCP の既定では、書き込み・削除・外部とのやり取りをしうる）、
+   * 読み取り専用でも削除（destructiveHint）・外部とのやり取り（openWorldHint）を宣言したものは承認が要る. 要るなら理由.
+   */
+  def reason(t: ToolInfo): Option[String] =
+    if (t.destructive.contains(true)) Some("削除・上書きをすることがあるツールです")
+    else if (!t.readOnly.contains(true)) Some("書き込み・送信をすることがあるツールです")
+    else if (t.openWorld.contains(true)) Some("外部とやり取りするツールです")
+    else None
+}
+
+/** 承認を待っているツールの呼び出し（toolUseId は Claude の tool_use の ID）. */
+final case class ApprovalDto(toolUseId: String, name: String, input: Json, reason: String, createdAt: String)
+  derives Encoder.AsObject, Decoder
+
+/** 承認・却下. always なら、この会話ではこのツールをもう確かめない（エージェント専用アカウントのツールには効かない）. */
+final case class ApprovalReq(approve: Boolean, always: Boolean = false) derives Encoder.AsObject, ConfiguredDecoder
 
 final case class ServiceDto(
   id: UUID,
@@ -458,8 +492,12 @@ final case class AdminUserDto(user: UserBrief,
                               isAdmin: Boolean,
                               idpGroups: List[String],
                               assigned: Option[UUID],
-                              effective: Option[String])
-  derives Encoder.AsObject, Decoder
+                              effective: Option[String],
+                              disabled: Boolean = false)
+  derives Encoder.AsObject, ConfiguredDecoder
+
+/** 利用者を止める（true）・戻す（false）. 止めると、セッション・API トークン・連携・待っている実行を消す. */
+final case class DisableUserReq(disabled: Boolean) derives Encoder.AsObject, Decoder
 
 /** 管理者がその人に種類を付ける（None なら IdP のグループ・既定で決める）. */
 final case class AssignGroupReq(groupId: Option[UUID] = None) derives Encoder.AsObject, ConfiguredDecoder
@@ -594,10 +632,22 @@ final case class AgentSettings(
   baseContext: String = "",
   fallbacks: Boolean = true,
   allowWrites: Boolean = true,
-  /** 全体の月の予算（ドル. None なら決めない） */
-  monthlyBudgetUsd: Option[Double] = None,
-  /** 利用者ごとの月の上限の既定（ドル. None なら上限なし. 人ごとに変えられる） */
-  defaultUserCapUsd: Option[Double] = None) derives Encoder.AsObject, ConfiguredDecoder
+  /** 全体の月の予算（ドル. null を保存すると決めない. 保存していなければ既定の額） */
+  monthlyBudgetUsd: Option[Double] = Some(AgentSettings.DefaultBudgetUsd),
+  /** 利用者ごとの月の上限の既定（ドル. null を保存すると上限なし. 人ごとに変えられる） */
+  defaultUserCapUsd: Option[Double] = Some(AgentSettings.DefaultUserCapUsd),
+  /** 1回の実行（利用者の発言1回）の費用の上限（ドル. null を保存すると上限なし） */
+  maxRunCostUsd: Option[Double] = Some(AgentSettings.DefaultRunCostUsd),
+  /** 書き込み・送信・削除のツールを、実行の前に利用者に承認してもらう（外すと確かめない. 勧めない） */
+  requireApproval: Boolean = true,
+  /** 承認なしで動かしてよいツール（<キー>__<ツール> か <キー>__*・commit_and_push など. エージェント専用アカウントで使うツールには効かない） */
+  autoApproveTools: List[String] = Nil) derives Encoder.AsObject, ConfiguredDecoder
+
+object AgentSettings {
+  val DefaultBudgetUsd = 500.0
+  val DefaultUserCapUsd = 50.0
+  val DefaultRunCostUsd = 10.0
+}
 
 object Effort {
   val all: List[String] = List("low", "medium", "high", "xhigh", "max")

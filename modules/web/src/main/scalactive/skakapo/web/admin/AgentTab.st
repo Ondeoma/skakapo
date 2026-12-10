@@ -11,6 +11,8 @@ case class Tr(name: RV[String], service: RV[String], project: RV[String], scope:
 
 case class State(model: RV[String] = RV(""), effort: RV[String] = RV("high"), maxTurns: RV[String] = RV("60"), maxTokens: RV[String] = RV("32000"),
                  base: RV[String] = RV(""), fallbacks: RV[Boolean] = RV(true), writes: RV[Boolean] = RV(true),
+                 approval: RV[Boolean] = RV(true), autoApprove: RV[String] = RV(""), runCost: RV[String] = RV(""),
+                 loaded: RV[Option[AgentSettings]] = RV(None),
                  trackers: RV[List[Tr]] = RV(Nil),
                  ready: RV[Boolean] = RV(true), prompt: RV[Option[String]] = RV(None), saving: RV[Boolean] = RV(false))
 
@@ -22,6 +24,8 @@ def fill(s: State, d: AdminSettingsDto): Unit = {
   val a = d.agent
   s.model := a.model; s.effort := a.effort; s.maxTurns := a.maxTurns.toString; s.maxTokens := a.maxTokens.toString
   s.base := a.baseContext; s.fallbacks := a.fallbacks; s.writes := a.allowWrites; s.ready := d.agentReady
+  s.approval := a.requireApproval; s.autoApprove := a.autoApproveTools.mkString("\n")
+  s.runCost := a.maxRunCostUsd.fold("")(v => Usd.fmt(v).drop(1)); s.loaded := Some(a)
   s.trackers := d.trackers.map(tr)
 }
 
@@ -32,9 +36,14 @@ def makeDefault(s: State, t: Tr): Unit = s.trackers.v.foreach(x => x.isDefault :
 
 def save(s: State): Unit = {
   s.saving := true
+  // 予算・上限など、このタブで扱わない項目は読み込んだ値のまま送る（既定に戻さない）
+  val base = s.loaded.v.getOrElse(AgentSettings())
+  val runCost = s.runCost.v.trim.stripPrefix("$")
   val r = AdminSettingsReq(
-    AgentSettings(s.model.v.trim, s.effort.v, s.maxTurns.v.toIntOption.getOrElse(60), s.maxTokens.v.toIntOption.getOrElse(32000), s.base.v,
-      s.fallbacks.v, s.writes.v),
+    base.copy(model = s.model.v.trim, effort = s.effort.v, maxTurns = s.maxTurns.v.toIntOption.getOrElse(60),
+      maxTokens = s.maxTokens.v.toIntOption.getOrElse(32000), baseContext = s.base.v, fallbacks = s.fallbacks.v, allowWrites = s.writes.v,
+      requireApproval = s.approval.v, autoApproveTools = s.autoApprove.v.split("[\\s,]+").map(_.trim).filter(_.nonEmpty).toList,
+      maxRunCostUsd = if (runCost.isEmpty) None else runCost.toDoubleOption.orElse(base.maxRunCostUsd)),
     s.trackers.v.map(t => TrackerSettings(t.name.v.trim, t.service.v.trim, t.project.v.trim, t.scope.v, t.notes.v, t.isDefault.v)))
   Api.saveAdminSettings(r).onComplete { x =>
     s.saving := false
@@ -59,6 +68,11 @@ val vars: String = "{" + "{tracker.service}}・{" + "{tracker.project}}"
       <label class="field"><span>応答の最大トークン</span><input type="number" v-model="s.maxTokens" min="1024" max="128000" step="1024"></label>
     </div>
     <label class="row"><input type="checkbox" v-model="s.writes"> 書き込みを許す（外すと、サービスの参照と、コードの調査だけ. commit・push・プルリクエストもしない）</label>
+    <label class="row"><input type="checkbox" v-model="s.approval"> 書き込み・送信・削除をするツールは、実行の前に依頼した人の承認を求める（強く勧めます. 外すと、ツールの結果に仕込まれた指示でも確認なしに動きます）</label>
+    <p v-if="!s.approval.v" class="error small">承認を求めない設定です。タスク・メール・ファイルなどに書かれた指示で、メールの送信・データの変更・push が確認なしに動くおそれがあります。</p>
+    <label class="field"><span>承認なしで動かしてよいツール（1行に1つ. 例: skea__add_comment・skea__*・commit_and_push. エージェント専用アカウントで使うツールには効きません）</span>
+      <textarea class="code" v-model="s.autoApprove" rows="3"></textarea></label>
+    <label class="field"><span>1回の実行の費用の上限（ドル. 空なら上限なし）</span><input type="text" v-model="s.runCost" placeholder="10.00"></label>
     <label class="row"><input type="checkbox" v-model="s.fallbacks"> 安全のための判断で断られたとき、サーバー側で別のモデルに任せる（server-side fallback）</label>
     <h3>不具合・依頼の起票先</h3>
     <p class="small muted">エージェントは、依頼の対象に合う起票先を選びます（迷えば既定）。依頼の種類の手順からは、既定の起票先を <code>{{ vars }}</code> で参照します。</p>

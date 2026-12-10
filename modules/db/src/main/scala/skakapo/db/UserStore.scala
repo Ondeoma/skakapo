@@ -48,7 +48,6 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   private val cols = UserCols.cols("app_user")
 
-  /** ログインのたびに作成・更新する（名前・メール・アイコン・管理者かどうかは IdP の値に合わせる）. */
   /** ログインしたとき: 作るか、名前・メール・画像・管理者か・IdP のグループを合わせる. */
   def upsert(sub: String,
              name: String,
@@ -65,9 +64,34 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   def find(id: UUID): IO[Option[User]] = tx(findC(id))
 
-  /** 管理画面の利用者の一覧（無効な人を除く. 名前の順）. */
-  def listActive: IO[List[User]] =
-    tx((fr"select" ++ cols ++ fr"from app_user where not disabled order by name limit 2000").query[User].to[List])
+  /** 管理画面の利用者の一覧（止めた人は後ろ. 名前の順）. */
+  def listAll: IO[List[User]] =
+    tx((fr"select" ++ cols ++ fr"from app_user order by disabled, name limit 2000").query[User].to[List])
+
+  /**
+   * 利用者を止める・戻す. 止めるときは、ログインのセッション・API トークン・各サービスとの連携（保存したトークン）を消し、
+   * 待っている実行を取り消し、動いている実行に取り消しを頼み、承認を待っているツールを却下する（IdP から外した人が、残ったトークンで使い続けないように）.
+   */
+  def setDisabled(id: UUID, disabled: Boolean, by: UUID): IO[Boolean] = tx(
+    sql"update app_user set disabled = $disabled where id = $id".update.run.flatMap {
+      case 0 => false.pure[ConnectionIO]
+      case _ if !disabled => true.pure[ConnectionIO]
+      case _ =>
+        List(
+          sql"delete from session where user_id = $id",
+          sql"update api_token set revoked_at = now() where user_id = $id and revoked_at is null",
+          sql"delete from connection where user_id = $id",
+          sql"delete from oauth_state where user_id = $id",
+          sql"""update run set status = 'cancelled', finished_at = now()
+                where status = 'queued' and session_id in (select id from agent_session where user_id = $id)""",
+          sql"""update run set cancel_requested = true
+                where status = 'running' and session_id in (select id from agent_session where user_id = $id)""",
+          sql"update agent_session set status = 'idle' where user_id = $id and status = 'queued'",
+          sql"""update tool_approval set decision = 'rejected', decided_by = $by, decided_at = now()
+                where decision = 'pending' and session_id in (select id from agent_session where user_id = $id)"""
+        ).traverse_(_.update.run).as(true)
+    }
+  )
 
   /** 管理者がその人に種類を付ける（None なら外す）. */
   def assignGroup(id: UUID, groupId: Option[UUID]): IO[Boolean] =

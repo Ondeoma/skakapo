@@ -38,6 +38,12 @@ trait RouteSupport extends RouteHelpers {
       if p.canWrite || readOnly(req) then f(p.user) else err(ErrorCode.ApiTokenReadOnly)
     )
 
+  /** authed と同じ. あわせて API トークン（Bearer）からの要求かを渡す. */
+  protected def authedVia(req: Request[IO])(f: (User, Boolean) => IO[Response[IO]]): IO[Response[IO]] =
+    principal(req)(p =>
+      if p.canWrite || readOnly(req) then f(p.user, p.token.isDefined) else err(ErrorCode.ApiTokenReadOnly)
+    )
+
   /** 管理者だけ（画面のセッションからだけ. API トークンでは管理の操作をさせない）. */
   protected def admin(req: Request[IO])(f: User => IO[Response[IO]]): IO[Response[IO]] =
     interactive(req)(u => if u.isAdmin then f(u) else err(ErrorCode.AdminOnly))

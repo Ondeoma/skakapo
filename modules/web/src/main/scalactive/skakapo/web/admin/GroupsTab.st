@@ -40,6 +40,13 @@ def remove(s: State, x: UserGroupDto): Unit = Dialog.confirm(s"「${x.label}」�
 def assign(s: State, u: AdminUserDto, value: String): Unit =
   Toasts.report(Api.assignGroup(u.user.id, Option(value).filter(_.nonEmpty).map(UUID.fromString)))(_ => { Toasts.show("変えました"); load(s) })
 
+/** 利用者を止める（セッション・API トークン・連携・待っている実行を消す）・戻す. */
+def toggleDisabled(s: State, u: AdminUserDto): Unit =
+  if (u.disabled) Toasts.report(Api.setUserDisabled(u.user.id, false))(_ => { Toasts.show("戻しました"); load(s) })
+  else Dialog.confirm(s"「${u.user.name}」を止めますか？（ログインのセッション・API トークン・各サービスとの連携を消し、待っている作業を取り消します。戻しても連携はやり直しです）", "止める") {
+    Toasts.report(Api.setUserDisabled(u.user.id, true))(_ => { Toasts.show("止めました"); load(s) })
+  }
+
 def assignedValue(u: AdminUserDto): String = u.assigned.fold("")(_.toString)
 def edits(s: State) = s.edit.mapC(_.toList)
 </script>
@@ -69,13 +76,14 @@ def edits(s: State) = s.edit.mapC(_.toList)
   </div>
   <div class="panel">
     <h3>利用者</h3>
-    <p class="small muted">「IdP のグループ・既定で決める」にすると、ログインのたびに IdP のグループから種類が決まります。</p>
+    <p class="small muted">「IdP のグループ・既定で決める」にすると、ログインのたびに IdP のグループから種類が決まります。
+      退職・異動などで使えなくする人は「止める」で止めてください（IdP から外しても、保存したトークンはここで消すまで残ります）。</p>
     <div class="table-wrap">
       <table class="list">
-        <thead><tr><th>名前</th><th>IdP のグループ</th><th>種類（付ける）</th><th>実際の種類</th></tr></thead>
+        <thead><tr><th>名前</th><th>IdP のグループ</th><th>種類（付ける）</th><th>実際の種類</th><th></th></tr></thead>
         <tbody>
           <tr v-for="u in s.users">
-            <td><b>{{ u.user.name }}</b> <span class="small muted">{{ u.user.email.getOrElse("") }}</span></td>
+            <td><b>{{ u.user.name }}</b> <span class="small muted">{{ u.user.email.getOrElse("") }}</span> <span v-if="u.disabled" class="st st-failed">止めています</span></td>
             <td class="small">{{ u.idpGroups.mkString("・") }}</td>
             <td>
               <select :value="assignedValue(u)" @change="assign(s, u, Dom.value(event))">
@@ -84,6 +92,7 @@ def edits(s: State) = s.edit.mapC(_.toList)
               </select>
             </td>
             <td class="small">{{ u.effective.getOrElse("（なし）") }}</td>
+            <td><button :class='if (u.disabled) "ghost small" else "ghost small danger"' @click="toggleDisabled(s, u)">{{ if (u.disabled) "戻す" else "止める" }}</button></td>
           </tr>
         </tbody>
       </table>

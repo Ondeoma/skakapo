@@ -33,6 +33,8 @@ final class SessionRoutes(store: SessionStore,
     case req @ GET -> Root / "api" / "sessions" / UuidVar(id) => getSession(req, id)
     case req @ GET -> Root / "api" / "sessions" / UuidVar(id) / "events" => getSessionEvents(req, id)
     case req @ POST -> Root / "api" / "sessions" / UuidVar(id) / "messages" => postSessionMessages(req, id)
+    case req @ POST -> Root / "api" / "sessions" / UuidVar(id) / "approvals" / toolUseId =>
+      postSessionApproval(req, id, toolUseId)
     case req @ GET -> Root / "api" / "me" / "credit" => getMeCredit(req)
     case req @ POST -> Root / "api" / "sessions" / UuidVar(id) / "cancel" => postSessionCancel(req, id)
     case req @ PATCH -> Root / "api" / "sessions" / UuidVar(id) => patchSession(req, id)
@@ -57,7 +59,7 @@ final class SessionRoutes(store: SessionStore,
     )
 
   private def postSessions(req: Request[IO]): IO[Response[IO]] =
-    authed(req)(u =>
+    authedVia(req)((u, viaToken) =>
       withCredit(u)(body[StartReq](req) { r =>
         config.requestType(r.requestType).flatMap {
           case None => err(ErrorCode.SessionRequestTypeNotFound)
@@ -76,7 +78,8 @@ final class SessionRoutes(store: SessionStore,
                     values,
                     first,
                     Jsons.encodeTranscript(List(userMessage(atts, first))),
-                    atts.map(_._1)
+                    atts.map(_._1),
+                    viaToken
                   ).flatMap((s, _) =>
                     sbirds.observe.Metrics.count("skakapo.sessions.created", "request_type" -> t.key) *>
                       Created(s.dto(t.label))
@@ -107,7 +110,7 @@ final class SessionRoutes(store: SessionStore,
     )
 
   private def postSessionMessages(req: Request[IO], id: UUID): IO[Response[IO]] =
-    authed(req)(u =>
+    authedVia(req)((u, viaToken) =>
       withCredit(u)(owned(u, id)(s =>
         body[MessageReq](req) { r =>
           val text = r.text.trim
@@ -121,7 +124,7 @@ final class SessionRoutes(store: SessionStore,
                   if text.isEmpty then "（添付したファイルを見てください）" else text
                 )))
                   .asArray.flatMap(_.headOption).getOrElse(Json.Null)
-                store.say(s.id, u.id, text, message, atts.map(_._1)).flatMap {
+                store.say(s.id, u.id, text, message, atts.map(_._1), viaToken).flatMap {
                   case Right(_) => Accepted(Json.obj())
                   case Left(e) => err(ErrorCode.SessionBusy, e)
                 }
@@ -129,6 +132,24 @@ final class SessionRoutes(store: SessionStore,
             )
         }
       ))
+    )
+
+  /**
+   * ツールの実行を承認・却下する. 画面（Cookie のセッション）からだけ（API トークン・MCP から、ほかのエージェントに承認させない）.
+   * 待っているものがすべて決まったら、続きの実行を入れる.
+   */
+  private def postSessionApproval(req: Request[IO], id: UUID, toolUseId: String): IO[Response[IO]] =
+    interactive(req)(u =>
+      owned(u, id)(s =>
+        body[ApprovalReq](req) { r =>
+          val go = store.decide(s.id, u.id, toolUseId, r.approve, r.always).flatMap {
+            case Right(resumed) => Ok(Json.obj("resumed" -> Json.fromBoolean(resumed)))
+            case Left(e) => err(ErrorCode.ApprovalNotFound, e)
+          }
+          // 続きの実行が入るので、承認のときはクレジットと同時の実行の数も確かめる
+          if r.approve then withCredit(u)(go) else go
+        }
+      )
     )
 
   private def getMeCredit(req: Request[IO]): IO[Response[IO]] =
@@ -161,15 +182,23 @@ final class SessionRoutes(store: SessionStore,
       val ct = req.contentType.map(c => s"${c.mediaType.mainType}/${c.mediaType.subType}".toLowerCase)
         .filter(_.matches("[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+")).getOrElse("application/octet-stream")
       val name = param(req, "name").map(_.trim.take(200)).filter(_.nonEmpty).getOrElse("file")
-      req.body.take(AttachmentRule.MaxBytes + 1L).compile.to(Array).flatMap { data =>
-        AttachmentRule.check(ct, data.length.toLong) match {
-          case Left(e) => err(ErrorCode.AttachmentTooLarge, e)
-          case Right(_) =>
-            if AttachmentRule.ImageTypes.contains(ct) && skakapo.shared.AvatarImage.detect(data).forall(_ != ct)
-            then
-              err(ErrorCode.ImageTypeMismatch)
-            else store.saveAttachment(u.id, name, ct, data).flatMap(Created(_))
-        }
+      store.unlinkedUsage(u.id).flatMap { (n, bytes) =>
+        if n >= AttachmentRule.MaxUnlinkedCount || bytes >= AttachmentRule.MaxUnlinkedBytes then
+          err(
+            ErrorCode.TooManyPendingAttachments,
+            s"送っていない添付が多すぎます（${AttachmentRule.MaxUnlinkedCount} 個・${AttachmentRule.mb(AttachmentRule.MaxUnlinkedBytes)} まで）。依頼を送るか、1日待ってください"
+          )
+        else
+          req.body.take(AttachmentRule.MaxBytes + 1L).compile.to(Array).flatMap { data =>
+            AttachmentRule.check(ct, data.length.toLong) match {
+              case Left(e) => err(ErrorCode.AttachmentTooLarge, e)
+              case Right(_) =>
+                if AttachmentRule.ImageTypes.contains(ct) && skakapo.shared.AvatarImage.detect(data).forall(_ != ct)
+                then
+                  err(ErrorCode.ImageTypeMismatch)
+                else store.saveAttachment(u.id, name, ct, data).flatMap(Created(_))
+            }
+          }
       }
     }
 
@@ -252,15 +281,24 @@ final class SessionRoutes(store: SessionStore,
       config.requestType(s.requestType),
       if after <= 0 then store.latestEvents(s.id) else store.events(s.id, after),
       store.latestRun(s.id),
-      if after <= 0 then IO.pure(Some(s)) else store.find(s.id)
+      if after <= 0 then IO.pure(Some(s)) else store.find(s.id),
+      store.pendingApprovals(s.id)
     )
       .flatMapN {
-        (rt, es, run, cur) =>
+        (rt, es, run, cur, pending) =>
           {
             val x = cur.getOrElse(s)
             // 使用量は、開いたときと新しい出来事があったときだけ集計する（長いポーリングのたびに数えない）
             (if after <= 0 || es.nonEmpty then store.usage(s.id).map(Some(_)) else IO.pure(None))
-              .map(usage => EventsDto(x.dto(rt.map(_.label).getOrElse(x.requestType)), es, run.map(_.dto), usage))
+              .map(usage =>
+                EventsDto(
+                  x.dto(rt.map(_.label).getOrElse(x.requestType)),
+                  es,
+                  run.map(_.dto),
+                  usage,
+                  pending.map(_.dto)
+                )
+              )
           }
       }
 

@@ -1,13 +1,14 @@
 package skakapo.agent
 
 import cats.effect.IO
+import cats.syntax.all.*
 import com.anthropic.core.JsonValue
 import com.anthropic.models.messages.*
 import io.circe.Json
 import io.circe.parser.parse
 import io.circe.syntax.*
 import munit.CatsEffectSuite
-import skakapo.shared.RepositoryDto
+import skakapo.shared.{AgentSettings, OAuthConfig, RepositoryDto, ServiceDto, ToolInfo}
 
 import java.nio.file.{Files, Path}
 import java.util.UUID
@@ -162,6 +163,20 @@ class AgentSpec extends CatsEffectSuite {
       }
       ci <- ws.commitAndPush(repo, "skakapo/test-1", "CI を足す", None, ("t", "t@example.com"))
       _ = assert(ci.isError && ci.text.contains("CI の定義"), ci.text)
+      // Forgejo・Gitea の Actions・Woodpecker の定義も断る
+      _ <- IO.blocking(Workspace.deleteTree(ws.repoDir("demo").resolve(".github")))
+      ciPaths = List(".forgejo/workflows/a.yml", ".gitea/workflows/a.yaml", ".woodpecker/a.yml", ".woodpecker.yml")
+      _ <- ciPaths.traverse_ { p =>
+        IO.blocking {
+          val f = ws.repoDir("demo").resolve(p); Files.createDirectories(f.getParent);
+          Files.writeString(f, "on: push\n")
+        } *> ws.commitAndPush(repo, "skakapo/test-1", "CI を足す", None, ("t", "t@example.com")).map(o =>
+          assert(o.isError && o.text.contains("CI の定義"), s"$p: ${o.text}")
+        ) *> IO.blocking(Workspace.deleteTree(ws.repoDir("demo").resolve(p.takeWhile(_ != '/'))))
+      }
+      // - で始まるブランチ名は、git の引数に渡す前に断る
+      badBranch <- ws.checkout(repo, None, Some("--upload-pack=x"))
+      _ = assert(badBranch.isError && badBranch.text.contains("branch"), badBranch.text)
       // 作業場所の直下に偽の管理ファイルがあっても、取り出したリポジトリの .git だけを使う
       _ <- IO.blocking {
         Files.writeString(ws.root.resolve("HEAD"), "ref: refs/heads/evil\n");
@@ -578,5 +593,187 @@ class AgentSpec extends CatsEffectSuite {
       assertEquals(s3h.flatMap(_._2.get("x-amz-expected-bucket-owner")), Some("123456789012"))
       assert(s3h.exists(_._2.getOrElse("authorization", "").contains("x-amz-expected-bucket-owner")), s3h)
     }
+  }
+
+  // ---------------------------------------------------------------- ツールの実行の承認
+
+  private def svc(key: String) = ServiceDto(
+    UUID.randomUUID(),
+    key,
+    key,
+    "sbirds",
+    "",
+    s"http://$key.test/mcp",
+    "",
+    "",
+    OAuthConfig(),
+    false,
+    false,
+    true,
+    0
+  )
+  private def tool(name: String,
+                   ro: Option[Boolean],
+                   destructive: Option[Boolean] = None,
+                   open: Option[Boolean] = None) =
+    McpTool(ToolInfo(name, "", ro, destructive, open), Json.obj("type" -> "object".asJson))
+
+  private def toolset(policy: ApprovalPolicy, allowWrites: Boolean = true, viaAgent: Boolean = false): Toolset = {
+    val noHttp = org.http4s.client.Client[IO](_ => cats.effect.Resource.eval(IO.raiseError(new Exception("no"))))
+    val linked = List(
+      Linked(
+        svc("skea"),
+        "t",
+        List(
+          tool("list_tasks", Some(true)),
+          tool("create_task", None),
+          tool("update_task", Some(false)),
+          tool("purge", Some(true), destructive = Some(true)),
+          tool("fetch_url", Some(true), open = Some(true))
+        ),
+        viaAgent
+      )
+    )
+    val repo = RepositoryDto(UUID.randomUUID(), "demo", "https://github.com/o/demo", "main", "", "", "", true)
+    new Toolset(
+      linked,
+      List(repo),
+      Workspace.forSession(tmp(), UUID.randomUUID()),
+      Map.empty,
+      new GitHosts(noHttp),
+      new Mcp(noHttp),
+      ("t", "t@example.com"),
+      allowWrites,
+      approvals = policy
+    )
+  }
+
+  test("承認: 読み取り専用と宣言していない MCP のツール・削除・外部とのやり取り・push・プルリクエストは、既定で承認が要る") {
+    val t = toolset(ApprovalPolicy())
+    val none = Json.obj()
+    assertEquals(t.approval("skea__list_tasks", none), None)
+    assert(t.approval("skea__create_task", none).isDefined) // 注釈なし（MCP の既定では書き込みをしうる）
+    assert(t.approval("skea__update_task", none).isDefined)
+    assert(t.approval("skea__purge", none).exists(_.contains("削除")))
+    assert(t.approval("skea__fetch_url", none).exists(_.contains("外部")))
+    assert(t.approval("commit_and_push", none).isDefined)
+    assert(t.approval("create_pull_request", none).isDefined)
+    assert(t.approval("comment_pull_request", none).isDefined)
+    // 作業場所の中だけのツールは承認なし
+    assertEquals(t.approval("list_files", none), None)
+    assertEquals(t.approval("checkout_repository", none), None)
+    assertEquals(t.approval(Toolset.Editor, Json.obj("command" -> "create".asJson)), None)
+    assertEquals(t.approval("record_link", none), None)
+  }
+
+  test("承認: 管理者が承認なしでよいとしたツール・利用者がこの会話で許したツールは省く. エージェント専用アカウントのツールには効かない") {
+    val none = Json.obj()
+    val auto = toolset(ApprovalPolicy(autoApprove = Set("skea__*", "commit_and_push")))
+    assertEquals(auto.approval("skea__create_task", none), None)
+    assertEquals(auto.approval("commit_and_push", none), None)
+    assert(auto.approval("create_pull_request", none).isDefined)
+    val granted = toolset(ApprovalPolicy(granted = Set("skea__create_task")))
+    assertEquals(granted.approval("skea__create_task", none), None)
+    assert(granted.approval("skea__update_task", none).isDefined)
+    val viaAgent =
+      toolset(ApprovalPolicy(autoApprove = Set("skea__*"), granted = Set("skea__create_task")), viaAgent = true)
+    assert(viaAgent.approval("skea__create_task", none).exists(_.contains("エージェント専用アカウント")))
+    // 承認を求めない設定（管理者が明示的に外したとき）
+    val off = toolset(ApprovalPolicy(required = false), viaAgent = true)
+    assertEquals(off.approval("skea__purge", none), None)
+    assertEquals(off.approval("commit_and_push", none), None)
+    assertEquals(
+      ApprovalPolicy.of(AgentSettings(autoApproveTools = List(" skea__x ", "")), Set.empty).autoApprove,
+      Set("skea__x")
+    )
+  }
+
+  test("書き込みを許さない設定では、ファイルの編集のツールは view だけ") {
+    val t = toolset(ApprovalPolicy(), allowWrites = false)
+    for {
+      c <- t.run(
+        Toolset.Editor,
+        Json.obj("command" -> "create".asJson, "path" -> "/workspace/demo/a".asJson, "file_text" -> "x".asJson)
+      )
+      _ = assert(c.out.isError && c.out.text.contains("書き込み"), c.out.text)
+      v <- t.run(Toolset.Editor, Json.obj("command" -> "view".asJson, "path" -> "/workspace/demo/a".asJson))
+      _ = assert(!v.out.text.contains("管理者の設定"), v.out.text)
+    } yield ()
+  }
+
+  test("承認を待って止めた会話: 最後の tool_use を読み出し、却下したものには「承認しませんでした」を結果にする") {
+    def msg(role: String, content: Json) = Json.obj("role" -> role.asJson, "content" -> content)
+    def use(id: String) =
+      Json.obj(
+        "type" -> "tool_use".asJson,
+        "id" -> id.asJson,
+        "name" -> "skea__x".asJson,
+        "input" -> Json.obj("a" -> 1.asJson)
+      )
+    val t = Json.arr(msg("user", "はじめ".asJson), msg("assistant", Json.arr(use("a1"), use("a2"))))
+    assertEquals(
+      Transcript.trailingCalls(t),
+      List(ToolCall("a1", "skea__x", Json.obj("a" -> 1.asJson)), ToolCall("a2", "skea__x", Json.obj("a" -> 1.asJson)))
+    )
+    assertEquals(Transcript.trailingCalls(Json.arr(msg("user", "x".asJson))), Nil)
+    // 利用者が返事をした（承認を待っていたものは却下）
+    val replied = Json.arr(t.asArray.get :+ msg("user", "やめて".asJson)*)
+    assertEquals(Transcript.trailingCalls(replied), Nil)
+    val r = Transcript.repair(replied, Map("a1" -> Runner.RejectedText))
+    val results = r.hcursor.downN(2).downField("content").as[List[Json]].toOption.get
+    assertEquals(
+      results.flatMap(_.hcursor.get[String]("content").toOption).take(2),
+      List(Runner.RejectedText, Runner.UnknownText)
+    )
+    // jsonb で並びが変わっても、同じ入力と分かる
+    assert(Runner.sameInput(Json.obj("a" -> 1.asJson, "b" -> 2.asJson), Json.obj("b" -> 2.asJson, "a" -> 1.asJson)))
+  }
+
+  test("ブランチの名前: 英数字と . _ / - だけ. - で始まるもの・.. を含むものは断る") {
+    assert(Workspace.validBranch("skakapo/SKEA-12-fix"))
+    assert(!Workspace.validBranch("-x"))
+    assert(!Workspace.validBranch("--upload-pack=x"))
+    assert(!Workspace.validBranch("a..b"))
+    assert(!Workspace.validBranch("a b"))
+  }
+
+  test("エージェントの設定: 保存していなければ費用の上限は既定の額. null を保存すると上限なし") {
+    import skakapo.shared.given
+    assertEquals(
+      Json.obj().as[AgentSettings].map(a =>
+        (a.monthlyBudgetUsd, a.defaultUserCapUsd, a.maxRunCostUsd, a.requireApproval)
+      ),
+      Right((Some(500.0), Some(50.0), Some(10.0), true))
+    )
+    assertEquals(
+      Json.obj("monthlyBudgetUsd" -> Json.Null, "defaultUserCapUsd" -> Json.Null).as[AgentSettings].map(a =>
+        (a.monthlyBudgetUsd, a.defaultUserCapUsd)
+      ),
+      Right((None, None))
+    )
+    // 保存したものを読み戻しても同じ
+    val a = AgentSettings(monthlyBudgetUsd = None, autoApproveTools = List("skea__*"))
+    assertEquals(a.asJson.as[AgentSettings], Right(a))
+  }
+
+  test("git には、サーバーの環境変数（秘密）を渡さない. HOME は空のディレクトリ") {
+    val ws = Workspace.forSession(tmp(), UUID.randomUUID())
+    // テストを動かす環境には JAVA_HOME などがある（git の子には渡らない）
+    ws.git(tmp(), None, scala.concurrent.duration.Duration(30, "s"), "-c", "alias.e=!env", "e").map { (code, out) =>
+      assertEquals(code, 0, out)
+      assert(out.contains(s"HOME=${Workspace.emptyHome}"), out)
+      assert(
+        !out.linesIterator.exists(l =>
+          l.startsWith("JAVA_HOME=") || l.startsWith("DATABASE_") || l.startsWith("APP_SECRET=")
+        ),
+        out
+      )
+    }
+  }
+
+  test("git の出力は先頭だけを読む") {
+    val f = Files.createTempFile("skakapo-head", ".txt")
+    Files.writeString(f, "a" * 1000)
+    assertEquals(Workspace.head(f, 10).length, 10)
   }
 }

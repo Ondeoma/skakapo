@@ -30,7 +30,9 @@ final case class AppConfig(port: Int,
                            node: String,
                            slots: Int,
                            workDir: String,
-                           bindHost: com.comcast.ip4s.Host)
+                           bindHost: com.comcast.ip4s.Host,
+                           outbound: sbirds.net.NetGuard.Policy =
+                             sbirds.net.NetGuard.Policy(sbirds.net.NetGuard.Allow.Private))
 
 object Main extends IOApp.Simple {
 
@@ -54,6 +56,9 @@ object Main extends IOApp.Simple {
         _ <- gauges(xa)
         // 外への呼び出し（IdP・通知先・プッシュのサービス）もトレースに出す（traceparent を付けて送る）
         http <- EmberClientBuilder.default[IO].withTimeout(30.seconds).build.map(HttpClientTelemetry(_))
+        // 管理者が入れた送り先（サービスの MCP・OAuth のトークン・Git のホスト・クラウド）への呼び出しは、つなぐたびに宛先を確かめる
+        // （loopback・リンクローカル（クラウドのメタデータ）へは送らない. 社内のアドレスは許す. 許可リストは OUTBOUND_ALLOW_HOSTS）
+        outbound <- sbirds.net.NetGuard.client(cfg.outbound, timeout = 30.seconds).map(HttpClientTelemetry(_))
         oidc <- Resource.eval(cfg.oidc.traverse(OidcClient.create(_, http)))
         users = new UserStore(xa)
         sess = new SessionAuth(users, cfg.api)
@@ -62,7 +67,7 @@ object Main extends IOApp.Simple {
         connStore = new ConnectionStore(xa)
         store = new SessionStore(xa)
         nodes = new NodeStore(xa)
-        mcp = new Mcp(http)
+        mcp = new Mcp(outbound)
         // ノードのメモリの覚え（トークン・ツールの一覧）を忘れたことを、全ノードに知らせる（PostgreSQL の LISTEN/NOTIFY）
         bus = new PgBus(cfg.db, xa, ErrorCode.CacheNoticeHandlerFailed, ErrorCode.CacheNoticeDisconnected)
         notice = new CacheNotice(p =>
@@ -70,7 +75,7 @@ object Main extends IOApp.Simple {
             Log.report(ErrorCode.CacheNoticeFailed, e.toString, e)
           )
         )
-        conns = new Connections(config, connStore, box, http, mcp, cfg.api.publicUrl, notice)
+        conns = new Connections(config, connStore, box, outbound, mcp, cfg.api.publicUrl, notice)
         workBase = java.nio.file.Path.of(cfg.workDir).toAbsolutePath.normalize()
         _ <- Resource.eval(config.seedDefaults)
         _ <- Resource.eval(IO.whenA(
@@ -82,6 +87,12 @@ object Main extends IOApp.Simple {
         _ <- Resource.eval(IO.whenA(
           !cfg.api.agentReady
         )(Log.println("[skakapo] WARNING: ANTHROPIC_API_KEY が未設定のため、エージェントを動かせません")))
+        // 費用の上限を管理者が外していれば知らせる（ログインできる人が依頼を続けるだけで費用が積み上がる）
+        _ <- Resource.eval(IO.whenA(cfg.api.agentReady)(config.agent.flatMap(a =>
+          IO.whenA(a.monthlyBudgetUsd.isEmpty && a.defaultUserCapUsd.isEmpty)(Log.println(
+            "[skakapo] WARNING: 費用の上限（全体の月の予算・利用者ごとの上限）がありません。管理画面の「クレジット」で決めてください"
+          ))
+        )))
         // OIDC の設定の誤り（issuer の URL など）は起動時に知らせる（IdP が止まっていても起動はする）
         _ <- Resource.eval(oidc.traverse_(_.discover.attempt.flatMap {
           case Right(m) => Log.println(s"[skakapo] OIDC: ${m.issuer}")
@@ -94,8 +105,8 @@ object Main extends IOApp.Simple {
         push <- Resource.eval(PushService.create(pushStore, http, cfg.api.publicUrl, "skakapo"))
         creditStore = new CreditStore(xa)
         credits = new Credits(creditStore, config)
-        hosts = new GitHosts(http, notice)
-        clouds = new CloudClients(http, notice)
+        hosts = new GitHosts(outbound, notice)
+        clouds = new CloudClients(outbound, notice)
         _ <- bus.subscribe(List(CacheNotice.Channel), onConnect = CacheNotice.forgetAll(hosts.apps, clouds, conns))(
           (_, p) => CacheNotice.decode(p).traverse_(CacheNotice.forgetLocal(_, hosts.apps, clouds, conns))
         ).background
@@ -131,7 +142,8 @@ object Main extends IOApp.Simple {
             box,
             cfg.api.agentReady,
             sess,
-            creditStore
+            creditStore,
+            cfg.api.devLogin
           ).routes
         all = ApiRoutes(oidc, users, sess, cfg.api, routes, Some(pushStore -> push)) <+>
           Health.routes(Database.ping(xa), "ok", e => Log.report(ErrorCode.HealthCheckFailed, "", e)) <+>

@@ -146,7 +146,7 @@ final class Connections(config: ConfigStore,
                       expires,
                       Instant.now()
                     )) *>
-                      learnTools(s, access).attempt.as(Right((s, back)))
+                      learnTools(s, access, system = s.tools.isEmpty).attempt.as(Right((s, back)))
                 }
             }
         }
@@ -181,7 +181,9 @@ final class Connections(config: ConfigStore,
       needBox match {
         case Left(e) => IO.pure(Left(e))
         case Right(b) =>
-          val check = learnTools(s, t).attempt.map(_.leftMap(e => s"トークンで ${s.name} に接続できませんでした: ${mcpErr(e)}").void)
+          val check = learnTools(s, t, system = s.tools.isEmpty).attempt.map(_.leftMap(e =>
+            s"トークンで ${s.name} に接続できませんでした: ${mcpErr(e)}"
+          ).void)
           check.flatMap(_.traverse(_ =>
             store.save(Connection(userId, s.id, b.encrypt(t), "", "", "manual", None, Instant.now()))
           ))
@@ -215,10 +217,13 @@ final class Connections(config: ConfigStore,
   /** トークンでツールの一覧を読めるか（保存する前の確かめ. 覚えはしない）. */
   def probe(s: ServiceDto, token: String): IO[Either[String, Int]] = list(s, token).attempt.map(_.bimap(mcpErr, _.size))
 
-  /** ツールの一覧を読んで、システムとして覚える（サービスとして何ができるか）. */
-  def learnTools(s: ServiceDto, token: String): IO[List[McpTool]] =
+  /**
+   * ツールの一覧を読む. system なら、システムとして覚える（サービスとして何ができるか. 全員の前提に出る）.
+   * システムとして覚えるのは、管理者の操作・専用アカウントのキー・まだ何も覚えていないときだけ（利用者の権限の違いで入れ替えない）.
+   */
+  def learnTools(s: ServiceDto, token: String, system: Boolean = true): IO[List[McpTool]] =
     list(s, token).flatTap(ts =>
-      IO.whenA(s.mcpUrl.nonEmpty)(config.replaceTools(s.id, ts.map(t => t.info -> t.schema)))
+      IO.whenA(system && s.mcpUrl.nonEmpty)(config.replaceTools(s.id, ts.map(t => t.info -> t.schema)))
     )
 
   /** 利用者ごとのツールの一覧（5分覚える. 連携を外したら忘れる）. 鍵は (利用者, サービス). */

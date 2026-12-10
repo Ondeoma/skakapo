@@ -8,7 +8,7 @@ import sbirds.shared.AppError
 
 /** ブラウザで直接開く、短い案内のページ（ログイン・連携の失敗など）. */
 object HtmlPage {
-  private def esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+  private def esc(s: String) = skakapo.shared.Markdown.esc(s)
   def apply(title: String, msg: String, status: Status, backHref: String, backLabel: String): IO[Response[IO]] =
     IO.pure(TextResponse(
       status,

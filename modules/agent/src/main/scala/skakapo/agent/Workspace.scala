@@ -88,9 +88,9 @@ final class Workspace(val root: Path) {
     )
   }
 
-  /** CI の定義（変えると、リポジトリのシークレット付きで任意のコードが動く）. */
+  /** CI の定義（変えると、リポジトリのシークレット付きで任意のコードが動く. Forgejo・Gitea の Actions と Woodpecker も含める）. */
   private val ciPaths =
-    "(?i)^(\\.github/workflows/|\\.github/actions/|bitbucket-pipelines\\.ya?ml$|\\.gitlab-ci\\.ya?ml$|\\.circleci/|Jenkinsfile$|azure-pipelines\\.ya?ml$|\\.buildkite/|\\.drone\\.ya?ml$)".r
+    "(?i)^(\\.github/workflows/|\\.github/actions/|\\.forgejo/workflows/|\\.forgejo/actions/|\\.gitea/workflows/|\\.gitea/actions/|\\.woodpecker/|\\.woodpecker\\.ya?ml$|bitbucket-pipelines\\.ya?ml$|\\.gitlab-ci\\.ya?ml$|\\.circleci/|Jenkinsfile$|azure-pipelines\\.ya?ml$|\\.buildkite/|\\.drone\\.ya?ml$)".r
 
   // ---------------------------------------------------------------- git
 
@@ -101,6 +101,11 @@ final class Workspace(val root: Path) {
   def git(dir: Path, auth: Option[GitAuth], timeout: FiniteDuration, args: String*): IO[(Int, String)] = IO.blocking {
     val pb = new ProcessBuilder(("git" +: args).asJava).directory(dir.toFile).redirectErrorStream(true)
     val env = pb.environment()
+    // サーバーの環境変数（API キー・APP_SECRET・DB のパスワードなど）を git とその子に渡さない. 要るものだけを入れ直す
+    val inherited = Workspace.PassEnv.flatMap(k => sys.env.get(k).map(k -> _))
+    env.clear()
+    inherited.foreach((k, v) => env.put(k, v))
+    env.put("HOME", Workspace.emptyHome.toString)
     // リポジトリの場所を明示する（親の階層を探させない. 作業場所に置かれた偽の管理ファイルを使わせない）
     if dir.startsWith(root) then {
       if dir != root then {
@@ -144,7 +149,7 @@ final class Workspace(val root: Path) {
       val proc = pb.start()
       val done = proc.waitFor(timeout.toSeconds, TimeUnit.SECONDS)
       if !done then proc.destroyForcibly().waitFor(10, TimeUnit.SECONDS)
-      val out = new String(Files.readAllBytes(log).take(200_000), StandardCharsets.UTF_8)
+      val out = new String(Workspace.head(log, 200_000), StandardCharsets.UTF_8)
       if done then (proc.exitValue(), out) else (124, out + "\n（時間切れ）")
     } finally Files.deleteIfExists(log)
   }
@@ -170,8 +175,10 @@ final class Workspace(val root: Path) {
     prepare.flatMap {
       case Left(e) => IO.pure(Out.err(e))
       case Right(how) =>
-        val switch = branch.filter(_.nonEmpty) match {
+        val switch: IO[Either[String, Unit]] = branch.filter(_.nonEmpty) match {
           case None => IO.pure(Right(()))
+          case Some(b) if !Workspace.validBranch(b) =>
+            IO.pure(Left("branch は英数字と . _ / - だけの名前にしてください（- で始めない・.. を含めない）"))
           case Some(b) =>
             git(dir, token, 1.minute, "rev-parse", "--verify", "--quiet", s"refs/remotes/origin/$b").flatMap {
               (code, _) =>
@@ -219,9 +226,7 @@ final class Workspace(val root: Path) {
                     auth: Option[GitAuth],
                     author: (String, String)): IO[Out] = {
     val token = auth.map(_.copy(url = repo.url))
-    if branch == repo.defaultBranch || !branch.startsWith("skakapo/") || !branch.matches("^[A-Za-z0-9._/-]{1,120}$") ||
-      branch.contains("..")
-    then
+    if branch == repo.defaultBranch || !branch.startsWith("skakapo/") || !Workspace.validBranch(branch) then
       IO.pure(Out.err(s"ブランチは skakapo/ で始まる名前にしてください（既定のブランチ ${repo.defaultBranch} には push しません）"))
     else if message.trim.isEmpty then IO.pure(Out.err("コミットのメッセージを入れてください"))
     else
@@ -414,6 +419,44 @@ final class Workspace(val root: Path) {
 }
 
 object Workspace {
+
+  /** git に受け継ぐ環境変数（コマンドの場所・言語・一時ファイル・プロキシ・証明書だけ）. */
+  val PassEnv: List[String] = List(
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMPDIR",
+    "TZ",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "all_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "GIT_SSL_CAINFO",
+    "GIT_SSL_CAPATH",
+    "GIT_EXEC_PATH"
+  )
+
+  /** git の HOME（空のディレクトリ. 利用者の設定・資格情報のファイルを読ませない）. */
+  lazy val emptyHome: Path = Files.createTempDirectory("skakapo-git-home")
+
+  /** ファイルの先頭 max バイトだけを読む（大きな出力でもメモリを使い切らない）. */
+  def head(p: Path, max: Int): Array[Byte] = {
+    val in = Files.newInputStream(p)
+    try in.readNBytes(max)
+    finally in.close()
+  }
+
+  /** ブランチの名前に使えるもの（英数字と . _ / - だけ. - で始めない・.. を含めない. git の引数に入れても、オプションと取り違えない）. */
+  def validBranch(b: String): Boolean =
+    b.matches("^[A-Za-z0-9._/-]{1,120}$") && !b.startsWith("-") && !b.contains("..")
+
   final class TimedOut extends RuntimeException("timeout", null, false, false)
 
   /** 読むたびに期限を確かめる文字列（正規表現の照合を、途中で止められるように）. */

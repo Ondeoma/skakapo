@@ -56,7 +56,8 @@ final case class Run(id: UUID,
                      error: Option[String],
                      createdAt: Instant,
                      startedAt: Option[Instant],
-                     finishedAt: Option[Instant]) {
+                     finishedAt: Option[Instant],
+                     viaToken: Boolean = false) {
   def dto: RunDto = RunDto(
     id,
     status,
@@ -70,6 +71,23 @@ final case class Run(id: UUID,
     startedAt.map(_.toString),
     finishedAt.map(_.toString)
   )
+}
+
+/** ツールの実行の承認（decision: pending・approved・rejected. executed は承認したものを実行し始めたか）. */
+final case class Approval(toolUseId: String,
+                          name: String,
+                          input: Json,
+                          reason: String,
+                          decision: String,
+                          executed: Boolean,
+                          createdAt: Instant) {
+  def dto: ApprovalDto = ApprovalDto(toolUseId, name, input, reason, createdAt.toString)
+}
+
+object Approval {
+  val Pending = "pending"
+  val Approved = "approved"
+  val Rejected = "rejected"
 }
 
 /** 会話・画面に出す出来事・実行の行列. */
@@ -104,7 +122,8 @@ final class SessionStore(xa: Transactor[IO]) extends TxStore(xa) {
              form: Map[String, String],
              firstMessage: String,
              transcript: Json,
-             attachments: List[AttachmentDto] = Nil): IO[(AgentSession, UUID)] = tx {
+             attachments: List[AttachmentDto] = Nil,
+             viaToken: Boolean = false): IO[(AgentSession, UUID)] = tx {
     val id = UUID.randomUUID()
     for {
       s <-
@@ -117,7 +136,7 @@ final class SessionStore(xa: Transactor[IO]) extends TxStore(xa) {
         "user",
         Json.obj("text" -> firstMessage.asJson, "form" -> true.asJson, "attachments" -> attachments.asJson)
       )
-      run <- enqueueC(id)
+      run <- enqueueC(id, viaToken)
     } yield (s, run)
   }
 
@@ -141,6 +160,12 @@ final class SessionStore(xa: Transactor[IO]) extends TxStore(xa) {
     sql"""insert into attachment (id, user_id, name, content_type, size, data) values ($id, $userId, $name, $contentType, ${data.length}, $data)""".update.run
       .as(AttachmentDto(id, name, contentType, data.length.toLong))
   }
+
+  /** 本人が上げて、まだ会話に結び付いていないファイルの数と合計の大きさ（バイト）. */
+  def unlinkedUsage(userId: UUID): IO[(Int, Long)] = tx(
+    sql"select count(*)::int, coalesce(sum(size), 0)::bigint from attachment where user_id = $userId and session_id is null"
+      .query[(Int, Long)].unique
+  )
 
   /** 本人が上げた、まだ会話に結び付いていないファイル（会話を始める・返事を送るときに使う）. */
   def pendingAttachments(userId: UUID, ids: List[UUID]): IO[List[(AttachmentDto, Array[Byte])]] = tx(
@@ -222,7 +247,8 @@ final class SessionStore(xa: Transactor[IO]) extends TxStore(xa) {
           userId: UUID,
           text: String,
           message: Json,
-          attachments: List[AttachmentDto] = Nil): IO[Either[String, UUID]] = tx(
+          attachments: List[AttachmentDto] = Nil,
+          viaToken: Boolean = false): IO[Either[String, UUID]] = tx(
     // 同じ会話への発言が重なっても、実行が2つ入らないよう会話の行を押さえてから確かめる
     sql"select 1 from agent_session where id = $id for update".query[Int].option *>
       sql"select 1 from run where session_id = $id and status in (${RunStatus.Queued}, ${RunStatus.Running})".query[
@@ -230,7 +256,9 @@ final class SessionStore(xa: Transactor[IO]) extends TxStore(xa) {
       ].option.flatMap {
         case Some(_) => "エージェントが作業中です。止めるか、終わるまで待ってください".asLeft[UUID].pure[ConnectionIO]
         case None =>
-          sql"""update agent_session set transcript = transcript || jsonb_build_array($message), status = 'queued', updated_at = now()
+          // 承認を待っていたツールは、返事をしたら却下として扱う（実行しない）
+          rejectPendingC(id, userId) *>
+            sql"""update agent_session set transcript = transcript || jsonb_build_array($message), status = 'queued', updated_at = now()
               where id = $id""".update.run *>
             linkC(id, userId, attachments) *>
             eventC(
@@ -239,7 +267,7 @@ final class SessionStore(xa: Transactor[IO]) extends TxStore(xa) {
               Json.obj("text" -> text.asJson).deepMerge(
                 if attachments.isEmpty then Json.obj() else Json.obj("attachments" -> attachments.asJson)
               )
-            ) *> enqueueC(id).map(Right(_))
+            ) *> enqueueC(id, viaToken).map(Right(_))
       }
   )
 
@@ -249,9 +277,108 @@ final class SessionStore(xa: Transactor[IO]) extends TxStore(xa) {
           where s.user_id = $userId and r.status in (${RunStatus.Queued}, ${RunStatus.Running})""".query[Int].unique
   )
 
-  private def enqueueC(sessionId: UUID): ConnectionIO[UUID] = {
+  // ---------------------------------------------------------------- ツールの実行の承認
+
+  private val approvalCols = fr"tool_use_id, name, input, reason, decision, executed_at is not null, created_at"
+
+  /** 承認を求める（実行を持っているときだけ. 同じ tool_use には1回だけ）. items は (tool_use の ID, ツール, 入力, 理由). */
+  def requestApprovals(id: UUID, items: List[(String, String, Json, String)], runId: UUID, node: String): IO[Boolean] =
+    tx(sql"select 1 from run where id = $runId and node = $node and status = ${RunStatus.Running}".query[
+      Int
+    ].option.flatMap {
+      case None => false.pure[ConnectionIO]
+      case Some(_) => items.traverse_((tu, name, input, reason) =>
+          sql"""insert into tool_approval (session_id, tool_use_id, name, input, reason) values ($id, $tu, $name, $input, $reason)
+                on conflict do nothing""".update.run
+        ).as(true)
+    })
+
+  /** 会話の承認（tool_use の ID ごと）. */
+  def approvals(id: UUID): IO[Map[String, Approval]] =
+    tx((fr"select" ++ approvalCols ++ fr"from tool_approval where session_id = $id").query[Approval].to[List]).map(
+      _.map(a => a.toolUseId -> a).toMap
+    )
+
+  /** 承認を待っているもの（古い順）. */
+  def pendingApprovals(id: UUID): IO[List[Approval]] =
+    tx((fr"select" ++ approvalCols ++
+      fr"from tool_approval where session_id = $id and decision = ${Approval.Pending} order by created_at, tool_use_id").query[
+      Approval
+    ].to[List])
+
+  /** 利用者が「この会話では、以後は確かめない」としたツール. */
+  def approvedTools(id: UUID): IO[Set[String]] =
+    tx(sql"select approved_tools from agent_session where id = $id".query[List[String]].option.map(
+      _.toList.flatten.toSet
+    ))
+
+  /** 承認したものを実行し始めた（ノードが止まって続きから進めるときに、二重に実行しない）. */
+  def markExecuted(id: UUID, toolUseId: String): IO[Unit] =
+    tx(
+      sql"update tool_approval set executed_at = now() where session_id = $id and tool_use_id = $toolUseId".update.run.void
+    )
+
+  private def rejectPendingC(id: UUID, userId: UUID): ConnectionIO[Int] =
+    sql"""update tool_approval set decision = ${Approval.Rejected}, decided_by = $userId, decided_at = now()
+          where session_id = $id and decision = ${Approval.Pending}""".update.run
+
+  /**
+   * 承認・却下する. 待っているものがなくなったら、続きの実行を入れる（Right(true)）. まだ残っていれば Right(false).
+   * always なら、この会話ではこのツールをもう確かめない. 動いている実行があれば・見つからなければ Left.
+   */
+  def decide(id: UUID,
+             userId: UUID,
+             toolUseId: String,
+             approve: Boolean,
+             always: Boolean): IO[Either[String, Boolean]] =
+    tx(
+      sql"select 1 from agent_session where id = $id for update".query[Int].option *>
+        sql"select 1 from run where session_id = $id and status in (${RunStatus.Queued}, ${RunStatus.Running})".query[
+          Int
+        ].option.flatMap {
+          case Some(_) => "エージェントが作業中です".asLeft[Boolean].pure[ConnectionIO]
+          case None =>
+            val d = if approve then Approval.Approved else Approval.Rejected
+            sql"""update tool_approval set decision = $d, decided_by = $userId, decided_at = now()
+                  where session_id = $id and tool_use_id = $toolUseId and decision = ${Approval.Pending} returning name"""
+              .query[String].option.flatMap {
+                case None => "承認を待っているツールが見つかりません".asLeft[Boolean].pure[ConnectionIO]
+                case Some(name) =>
+                  for {
+                    _ <- if approve && always then
+                      sql"""update agent_session set approved_tools = array_append(approved_tools, $name)
+                            where id = $id and not ($name = any(approved_tools))""".update.run.void
+                    else ().pure[ConnectionIO]
+                    _ <- eventC(
+                      id,
+                      "note",
+                      Json.obj("text" -> (
+                        if !approve then s"「$name」の実行を却下しました"
+                        else if always then s"「$name」の実行を承認しました（この会話では、以後は確かめません）"
+                        else s"「$name」の実行を承認しました"
+                      ) .asJson)
+                    )
+                    left <-
+                      sql"select count(*)::int from tool_approval where session_id = $id and decision = ${Approval.Pending}".query[
+                        Int
+                      ].unique
+                    _ <- if left == 0 then
+                      sql"update agent_session set status = 'queued', updated_at = now() where id = $id".update.run *>
+                        // 続きの実行は、止まった実行と同じ入口（画面か API トークンか）として扱う
+                        sql"select via_token from run where session_id = $id order by created_at desc limit 1".query[
+                          Boolean
+                        ]
+                          .option.flatMap(v => enqueueC(id, v.getOrElse(false))).void
+                    else ().pure[ConnectionIO]
+                  } yield Right(left == 0)
+              }
+        }
+    )
+
+  /** 実行を入れる. viaToken は API トークン（MCP を含む）から入れたもの. */
+  private def enqueueC(sessionId: UUID, viaToken: Boolean = false): ConnectionIO[UUID] = {
     val rid = UUID.randomUUID()
-    sql"insert into run (id, session_id) values ($rid, $sessionId)".update.run.as(rid)
+    sql"insert into run (id, session_id, via_token) values ($rid, $sessionId, $viaToken)".update.run.as(rid)
   }
 
   // ---------------------------------------------------------------- 出来事
@@ -285,7 +412,7 @@ final class SessionStore(xa: Transactor[IO]) extends TxStore(xa) {
   // ---------------------------------------------------------------- 実行
 
   private val runCols =
-    fr"id, session_id, status, node, cancel_requested, attempts, turns, input_tokens, output_tokens, cache_read_tokens, error, created_at, started_at, finished_at"
+    fr"id, session_id, status, node, cancel_requested, attempts, turns, input_tokens, output_tokens, cache_read_tokens, error, created_at, started_at, finished_at, via_token"
 
   /** 会話の使用量（すべての実行の合計）. */
   def usage(sessionId: UUID): IO[UsageDto] = tx(
@@ -293,6 +420,10 @@ final class SessionStore(xa: Transactor[IO]) extends TxStore(xa) {
                  coalesce(sum(cache_read_tokens), 0)::int8, coalesce(sum(cache_write_tokens), 0)::int8, coalesce(sum(turns), 0)::int4, count(*)::int4
           from run where session_id = $sessionId""".query[UsageDto].unique
   )
+
+  /** 実行のここまでの費用（ドル）. */
+  def runCost(runId: UUID): IO[Double] =
+    tx(sql"select coalesce(cost_usd, 0)::float8 from run where id = $runId".query[Double].option.map(_.getOrElse(0.0)))
 
   def latestRun(sessionId: UUID): IO[Option[Run]] = tx((fr"select" ++ runCols ++
     fr"from run where session_id = $sessionId order by created_at desc limit 1").query[Run].option)

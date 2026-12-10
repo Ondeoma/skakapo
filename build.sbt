@@ -34,6 +34,7 @@ lazy val libPush = ProjectRef(sbirdsLib, "push")
 lazy val libWeb = ProjectRef(sbirdsLib, "web")
 lazy val libDevidp = ProjectRef(sbirdsLib, "devidp")
 lazy val libDb = ProjectRef(sbirdsLib, "db")
+lazy val libNet = ProjectRef(sbirdsLib, "net")
 
 lazy val commonTest = Seq(
   libraryDependencies ++= Seq(
@@ -104,7 +105,7 @@ lazy val devidp = (project in file("modules/devidp"))
 
 // エージェント: Claude API（Anthropic の Java SDK）とのやりとり・各サービスの MCP の呼び出し・Git の作業・実行の取り合い（冗長構成）
 lazy val agent = (project in file("modules/agent"))
-  .dependsOn(core, db, auth, libObserve, libPush)
+  .dependsOn(core, db, auth, libObserve, libPush, libNet)
   .settings(commonTest)
   .settings(
     libraryDependencies ++= Seq(

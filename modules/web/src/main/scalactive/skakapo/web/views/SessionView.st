@@ -11,7 +11,7 @@ import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 case class Props(sessionId: UUID)
 
 case class State(session: RV[Option[SessionDto]] = RV(None), events: RV[List[EventDto]] = RV(Nil), run: RV[Option[RunDto]] = RV(None),
-                 usage: RV[Option[UsageDto]] = RV(None),
+                 usage: RV[Option[UsageDto]] = RV(None), approvals: RV[List[ApprovalDto]] = RV(Nil), deciding: RV[Boolean] = RV(false),
                  text: RV[String] = RV(""), attach: Attach = Attach(), sending: RV[Boolean] = RV(false), alive: RV[Boolean] = RV(true), last: RV[Long] = RV(0L),
                  editing: RV[Boolean] = RV(false), titleInput: RV[String] = RV(""))
 
@@ -32,6 +32,7 @@ def apply(s: State, d: EventsDto): Unit = {
   if (!s.session.v.exists(_.title == d.session.title)) pageTitle(d.session.title)
   s.session := Some(d.session)
   s.run := d.run
+  s.approvals := d.approvals
   // 使用量は、新しい出来事があったときだけ返る（なければ前の値のまま）
   d.usage.foreach(u => s.usage := Some(u))
   if (d.events.nonEmpty) {
@@ -99,6 +100,25 @@ def saveTitle(s: State, props: Props): Unit = {
   }
 }
 def titleAuto(s: State) = s.session.mapC(_.exists(_.titleAuto))
+
+// ---------------------------------------------------------------- ツールの実行の承認
+
+/** 承認・却下する（always: この会話では、このツールをもう確かめない）. 全部決まると、エージェントが続きを始める. */
+def decide(s: State, props: Props, a: ApprovalDto, approve: Boolean, always: Boolean): Unit = if (!s.deciding.v) {
+  s.deciding := true
+  Api.decide(props.sessionId, a.toolUseId, approve, always).onComplete { r =>
+    s.deciding := false
+    r.fold(Toasts.error, _ => {
+      val rest = s.approvals.v.filterNot(_.toolUseId == a.toolUseId)
+      s.approvals := rest
+      // 全部決まると、続きの実行が入る
+      if (rest.isEmpty) s.session := s.session.v.map(_.copy(status = SessionStatus.Queued))
+    })
+  }
+}
+def approvalLabel(a: ApprovalDto): String = ToolNames.split(a.name).fold(a.name)((svc, tool) => s"$svc: $tool")
+def approvalInput(a: ApprovalDto): String = a.input.spaces2
+def waiting(s: State) = s.approvals.mapC(_.nonEmpty)
 
 def stop(s: State, props: Props): Unit = Toasts.report(Api.cancel(props.sessionId))(_ => Toasts.show("止めるよう頼みました"))
 
@@ -169,6 +189,21 @@ def attachments(e: EventDto): List[AttachmentDto] = e.data.hcursor.get[List[Atta
         </template>
         <div v-if="busy(s)" class="note working"><span class="dot"></span> エージェントが作業しています…</div>
       </div>
+      <div v-if="waiting(s)" class="panel approvals">
+        <h3>ツールの実行の承認</h3>
+        <p class="small muted">エージェントが、書き込み・送信・削除をすることがあるツールを使おうとしています。内容を確かめてください。
+          依頼していない操作なら却下してください（ツールの結果に書かれた指示に従っていることがあります）。返事を送ると、待っているものはすべて却下になります。</p>
+        <div v-for="a in s.approvals" class="approval card">
+          <div class="row"><b class="grow">{{ approvalLabel(a) }}</b><span class="small muted">{{ a.reason }}</span></div>
+          <pre class="code">{{ approvalInput(a) }}</pre>
+          <div class="row">
+            <span class="grow"></span>
+            <button type="button" class="ghost small danger" :disabled="s.deciding.v" @click="decide(s, props, a, false, false)">却下</button>
+            <button type="button" class="ghost small" :disabled="s.deciding.v" @click="decide(s, props, a, true, true)">この会話では以後も承認</button>
+            <button type="button" class="primary small" :disabled="s.deciding.v" @click="decide(s, props, a, true, false)">承認して実行</button>
+          </div>
+        </div>
+      </div>
       <form class="composer panel" @submit.prevent="send(s, props)" @paste="s.attach.paste(event)" @dragover.prevent="()" @drop="s.attach.drop(event)">
         <textarea v-model="s.text" rows="3" placeholder="返事・追加の指示（Enter で送る・Shift+Enter で改行）" @keydown="key(s, props, event)" :disabled="busy(s).v"></textarea>
         <AttachList v-if="!busy(s).v" :attach="s.attach" :compact="true" />
@@ -229,6 +264,11 @@ def attachments(e: EventDto): List[AttachmentDto] = e.data.hcursor.get[List[Atta
 .error-note { color: var(--danger); }
 .working .dot { display: inline-block; width: .55rem; height: .55rem; border-radius: 50%; background: var(--accent); animation: blink 1s infinite; }
 @keyframes blink { 50% { opacity: .2; } }
+.approvals { border-color: var(--accent); margin-bottom: 1rem; }
+.approvals h3 { margin: 0 0 .3rem; font-size: 1rem; }
+.approval { padding: .6rem .8rem; margin-top: .5rem; }
+.approval .row { align-items: center; gap: .5rem; }
+.approval .code { max-height: 300px; overflow: auto; white-space: pre-wrap; font-size: .8rem; background: var(--hover); padding: .5rem; border-radius: 6px; }
 .composer { position: sticky; bottom: .6rem; display: flex; flex-direction: column; gap: .5rem; box-shadow: var(--shadow); }
 .composer textarea { width: 100%; }
 .side { position: sticky; top: calc(var(--header) + 1rem); display: flex; flex-direction: column; gap: .6rem; }
