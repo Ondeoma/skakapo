@@ -19,6 +19,12 @@ object Defaults {
     ServiceSeed("skorimako", "skorimako", ServiceKind.Sbirds, "観測（ログ・メトリクス・トレース・アラート）。不具合の調査でエラーやトレースを調べる。"),
     ServiceSeed("skotare", "skotare", ServiceKind.Sbirds, "外部監視とステータスページ（障害・稼働率）。"),
     ServiceSeed("smohua", "smohua", ServiceKind.Sbirds, "フォーム（アンケート・申し込み・回答の集計）。"),
+    ServiceSeed(
+      "skokako",
+      "skokako",
+      ServiceKind.Sbirds,
+      "QA データベース（社内の決まり・製品の FAQ・チェックシートへの回答集）。質問に答えるときは、まず search_qa で探す（database を省くと見られるデータベースをまとめて探す）。答えを伝えるときは QA の URL を添える。"
+    ),
     ServiceSeed("sruru", "sruru", ServiceKind.Sbirds, "ID 管理（ユーザー・グループ・OIDC/SAML のアプリ）。"),
     ServiceSeed("github", "GitHub", ServiceKind.Github, "Git のリポジトリ（コードの取り出し・push・プルリクエスト）。", mcp = false)
   )

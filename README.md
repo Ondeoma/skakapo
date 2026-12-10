@@ -197,6 +197,8 @@ docker build -f deploy/docker/app.Dockerfile -t skakapo .
 
 - **skea**: 不具合の起票とコメントに使います。`scopes` に `write` を入れます（入れないと読み取りだけになり、起票できません）。
 - **skorimako**: 不具合の調査で、エラーのログやトレースを調べます。
+- **skokako**: 社内の決まりや製品の FAQ を探して答えます（`search_qa` の `database` を省くと、利用者が見られる QA データベースをまとめて探します）。
+  `scopes` に `write` を入れると、編集者の利用者は QA を作る・直すこともできます。既に動いている環境にも、マイグレーション（V5）でサービスとして足します。
 - **OAuth に対応していないサービス**（skereru・skotare・sruru など）: 利用者が、そのサービスの設定で API トークンを発行して貼り付けます。
 - **GitHub**: GitHub の OAuth App（Callback URL は `${PUBLIC_URL}/api/connections/callback`）を作り、クライアントの ID とシークレットを入れます。スコープは `repo` です。
 - **エージェント専用アカウント**（skea・stui・skiwi・skereru）: 各サービスの管理画面の「エージェント」で専用アカウントを作り、キーを発行します（スコープは read・write など. 管理の権限は付けられません）。
