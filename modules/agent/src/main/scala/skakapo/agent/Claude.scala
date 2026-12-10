@@ -91,9 +91,17 @@ object Claude {
 
   /** API キーがなければ None（エージェントは動かせないが、画面と設定は使える）. */
   def fromEnv: Option[Claude] =
-    sys.env.get("ANTHROPIC_API_KEY").map(_.trim).filter(_.nonEmpty).map(k =>
-      new Claude(AnthropicOkHttpClient.builder().apiKey(k).build())
-    )
+    sys.env.get("ANTHROPIC_API_KEY").map(_.trim).filter(_.nonEmpty).map(k => new Claude(client(k)))
+
+  /**
+   * キーの種類で送り方を変える. Console の API キー（sk-ant-api…）は x-api-key で、それ以外（サービスアカウントの
+   * 資格情報 sk-ant-svc… など）は Authorization: Bearer で送る（x-api-key で送ると 401 になる）.
+   */
+  def client(key: String): AnthropicClient =
+    if usesApiKeyHeader(key) then AnthropicOkHttpClient.builder().apiKey(key).build()
+    else AnthropicOkHttpClient.builder().authToken(key).build()
+
+  def usesApiKeyHeader(key: String): Boolean = key.startsWith("sk-ant-api")
 
   /** キャッシュする文（システムプロンプトの変わらない部分）. 1時間残す. */
   def cached(text: String): TextBlockParam =
