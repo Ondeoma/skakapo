@@ -58,6 +58,10 @@ Scala 3（http4s・doobie・PostgreSQL）、Claude API は [Anthropic の Java S
   OAuth に対応していないサービスは、そのサービスで発行した API トークンを貼り付けます。
 - **利用者の種類**（engineer・operator など. 管理者が決める）: 種類ごとに回答の決まりを持たせ、その人の会話の前提に入れます
   （例: エンジニアにはソースコードの詳しい説明、オペレータには「タスクを作り、エンジニアに知らせました」と短く）。
+- **文章の下書き**（ほかのサービスから）: skereru のメールの作成で、利用者が書いた要点（「了解。来週火曜の午後で」など）から本文の下書きを作ります。
+  - skereru が OAuth（スコープ `compose`）で連携し、`POST /api/compose/draft` を呼びます。会話とは別に、ツールなしで Claude を 1 回だけ呼びます（既定は Sonnet. `COMPOSE_MODEL`）。
+  - 連携で発行するトークンは下書きにだけ使え、会話・依頼・連携の内容は読めません（「API トークン」の画面から失効できます）。
+  - 費用は頼んだ利用者のクレジットに数えます（会話の外の費用として台帳に残ります）。予算や上限に達していれば断ります（402）。
   種類は、管理者がその人に付けた種類 → IdP のグループ（OIDC の groups）に対応する種類 → 既定の種類 の順で決まります。最初に engineer（エンジニア）と operator（オペレータ. 既定）の例が入ります。
 - **エージェント専用アカウント**（サービスごと. 管理者が設定）: 利用者が自分で連携していないサービスは、管理者が登録した専用アカウントのキーでエージェントが使います。
   利用者が連携していれば、そちらを優先します（利用者の権限で動く）。専用アカウントで書き込むときは、本文に依頼者の名前を書き添えさせます。
@@ -172,6 +176,8 @@ docker build -f deploy/docker/app.Dockerfile -t skakapo .
 | `DATABASE_POOL_SIZE` | DB の接続の数（既定 `WORKER_SLOTS` × 2 + 8） |
 | `PUBLIC_URL` | 公開 URL（`https://` なら Cookie に Secure が付く。各サービスの OAuth の戻り先は `${PUBLIC_URL}/api/connections/callback`） |
 | `ANTHROPIC_API_KEY` | Claude API のキー（未設定ならエージェントは動かない） |
+| `COMPOSE_MODEL` | 文章の下書きのモデル（既定 `claude-sonnet-5-5`。管理画面のモデルの一覧にあるもの） |
+| `OAUTH_CLIENTS` | 文章の下書きを頼めるサービス（JSON の配列。`scopes` は `["compose"]` だけ。下の「兄弟のサービスとの連携」） |
 | `WORKER_SLOTS` | このノードで同時に動かす実行の数（既定 2、0〜64。0 は画面と API だけのノード） |
 | `WORK_DIR` | リポジトリを取り出す作業場所（既定 `work`。7日使っていない会話の作業場所は消す） |
 | `OUTBOUND_ALLOW_HOSTS` | 管理画面に入れた送り先（MCP・OAuth のトークン・Git のホスト・クラウド）へ送るとき、loopback・リンクローカルでも許す宛先（ホスト名・IP・CIDR のカンマ区切り）。社内のアドレスは既定で許す。開発用のログインのときは確かめない |
@@ -213,6 +219,12 @@ docker build -f deploy/docker/app.Dockerfile -t skakapo .
 - **OAuth に対応していないサービス**（skereru・skotare・sruru など）: 利用者が、そのサービスの設定で API トークンを発行して貼り付けます。
 - **GitHub**: GitHub の OAuth App（Callback URL は `${PUBLIC_URL}/api/connections/callback`）を作り、クライアントの ID とシークレットを入れます。スコープは `repo` です。
 - **エージェント専用アカウント**（skea・stui・skiwi・skereru）: 各サービスの管理画面の「エージェント」で専用アカウントを作り、キーを発行します（スコープは read・write など. 管理の権限は付けられません）。
+
+逆に、skakapo に文章の下書きを頼むサービス（skereru）は、skakapo の `OAUTH_CLIENTS` に登録します（許可の画面は `/oauth/authorize`）。
+
+```json
+{"id":"skereru","secret":"…（16文字以上）","redirectUri":"https://mail.example.com/api/integrations/skakapo/callback","name":"skereru","scopes":["compose"]}
+```
   skakapo の管理画面の「サービス」→ そのサービス →「エージェント専用アカウント」にキーを貼り付けて保存します。保存するときに MCP でツールの一覧を読み、つながることを確かめます。
   専用アカウントには、そのサービスで普通に権限を与えます（skea はプロジェクトのメンバー、skiwi はワークスペース・ページの共有、stui はチャンネルへの参加）。
 - **Git の共有アカウント**（開発者でない利用者の依頼でも push・プルリクエストを出すとき）: GitHub・Bitbucket・Forgejo などに skakapo 専用のユーザーを作り、対象のリポジトリへの書き込みの権限を与えます。

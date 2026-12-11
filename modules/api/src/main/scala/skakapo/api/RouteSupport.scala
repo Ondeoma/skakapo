@@ -52,12 +52,22 @@ trait RouteSupport extends RouteHelpers {
   protected def interactive(req: Request[IO])(f: User => IO[Response[IO]]): IO[Response[IO]] =
     principal(req)(p => if p.token.isEmpty then f(p.user) else err(ErrorCode.ApiTokenNotAllowed))
 
-  private def principal(req: Request[IO])(f: Principal => IO[Response[IO]]): IO[Response[IO]] = {
+  /**
+   * 文章の下書き（/api/compose/…）: 画面のセッション、読み書きの API トークン、連携で発行した下書き用のトークン（compose）で受ける.
+   * 費用が掛かるので、参照のみのトークンでは使えない.
+   */
+  protected def composeUser(req: Request[IO])(f: User => IO[Response[IO]]): IO[Response[IO]] =
+    principal(req, compose = true)(p =>
+      if p.canWrite || p.composeOnly then f(p.user) else err(ErrorCode.ApiTokenReadOnly)
+    )
+
+  private def principal(req: Request[IO], compose: Boolean = false)(f: Principal => IO[Response[IO]])
+    : IO[Response[IO]] = {
     val bearer = sessions.bearer(req).isDefined
     if !bearer && Csrf.foreign(req, csrf) then
       err(ErrorCode.CrossSiteRequest)
     else
-      sessions.fromRequest(req).flatMap {
+      (if compose then sessions.forCompose(req) else sessions.fromRequest(req)).flatMap {
         // 操作したユーザーを、トレース（スパンの属性）とこの中のログに載せる
         case Some(p) => sbirds.observe.Telemetry.withUser(p.user.id.toString, p.user.name)(f(p))
         case None if bearer =>

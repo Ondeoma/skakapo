@@ -34,6 +34,11 @@ final class CreditStore(xa: Transactor[IO]) extends TxStore(xa) {
       )
   )
 
+  /** 会話の外で使った費用（文章の下書きなど. run_id はない）を台帳に書く. */
+  def record(userId: UUID, model: String, costUsd: Double): IO[Unit] = tx(
+    sql"insert into credit_usage (user_id, model, cost_usd) values ($userId, $model, $costUsd)".update.run.void
+  )
+
   def setCap(userId: UUID, cap: Option[Double], by: UUID): IO[Unit] = tx(
     sql"""insert into user_budget (user_id, cap_usd, updated_by) values ($userId, $cap, $by)
           on conflict (user_id) do update set cap_usd = excluded.cap_usd, updated_by = excluded.updated_by, updated_at = now()""".update.run.void

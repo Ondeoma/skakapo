@@ -32,7 +32,9 @@ final case class AppConfig(port: Int,
                            workDir: String,
                            bindHost: com.comcast.ip4s.Host,
                            outbound: sbirds.net.NetGuard.Policy =
-                             sbirds.net.NetGuard.Policy(sbirds.net.NetGuard.Allow.Private))
+                             sbirds.net.NetGuard.Policy(sbirds.net.NetGuard.Allow.Private),
+                           oauthClients: List[sbirds.oauth.OAuthClient] = Nil,
+                           composeModel: String = skakapo.agent.Composer.DefaultModel)
 
 object Main extends IOApp.Simple {
 
@@ -110,12 +112,13 @@ object Main extends IOApp.Simple {
         _ <- bus.subscribe(List(CacheNotice.Channel), onConnect = CacheNotice.forgetAll(hosts.apps, clouds, conns))(
           (_, p) => CacheNotice.decode(p).traverse_(CacheNotice.forgetLocal(_, hosts.apps, clouds, conns))
         ).background
+        claude = Claude.fromEnv
         runner = new Runner(
           store,
           users,
           config,
           conns,
-          Claude.fromEnv,
+          claude,
           mcp,
           hosts,
           Some(push),
@@ -131,6 +134,9 @@ object Main extends IOApp.Simple {
         web <- Resource.eval(cfg.staticDir.traverse(spa(_, cfg.oidc.flatMap(o => idpOrigin(o.issuer)), sess.appNames)))
         routes = new SessionRoutes(store, config, sess, workBase, credits).routes <+>
           new ConnectionRoutes(conns, connStore, config, sess).routes <+>
+          // ほかのサービス（skereru など）からの文章の下書きと、その連携（OAuth の提供側）
+          new ComposeRoutes(new Composer(claude, credits, creditStore, config, cfg.composeModel), sess).routes <+>
+          new OAuthRoutes(new OAuthStore(xa), sess, cfg.oauthClients, cfg.api.cookieSecure).routes <+>
           new AdminRoutes(
             config,
             users,
@@ -153,7 +159,7 @@ object Main extends IOApp.Simple {
           SecurityHeaders.app(SecurityHeaders.Policy(hsts = SecurityHeaders.hsts(cfg.api.cookieSecure)))(
             Errors.handle(all.orNotFound, ErrorCode.Unexpected)
           ),
-          List("/api", "/auth", "/mcp"),
+          List("/api", "/auth", "/mcp", "/oauth"),
           sbirds.http.RateLimit.clientIp(_, cfg.api.rateLimit.trustedProxies)
         )
         _ <- EmberServerBuilder.default[IO]
@@ -260,7 +266,7 @@ object Main extends IOApp.Simple {
       val csp = spaCsp(indexHtml, idp = idp)
       Spa.routes(
         dir,
-        Spa.firstSegment("api", "auth", "mcp", "healthz"),
+        Spa.firstSegment("api", "auth", "mcp", "oauth", "healthz"),
         notFound = Errors.respond(ErrorCode.PageNotFound),
         finish = (_, r) => r.putHeaders("Content-Security-Policy" -> csp),
         appNames = names

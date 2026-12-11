@@ -35,6 +35,7 @@ lazy val libWeb = ProjectRef(sbirdsLib, "web")
 lazy val libDevidp = ProjectRef(sbirdsLib, "devidp")
 lazy val libDb = ProjectRef(sbirdsLib, "db")
 lazy val libNet = ProjectRef(sbirdsLib, "net")
+lazy val libOauth = ProjectRef(sbirdsLib, "oauth")
 
 lazy val commonTest = Seq(
   libraryDependencies ++= Seq(
@@ -76,7 +77,7 @@ lazy val core = (project in file("modules/core"))
   .settings(libraryDependencies += "org.typelevel" %% "cats-effect" % ceV)
 
 lazy val db = (project in file("modules/db"))
-  .dependsOn(core, libObserve, libDb)
+  .dependsOn(core, libObserve, libDb, libOauth)
   .settings(commonTest)
   .settings(
     libraryDependencies ++= Seq(

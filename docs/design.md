@@ -148,6 +148,18 @@
 - 種類は `UserGroups.resolve`（付けた種類 → IdP のグループに対応する種類（並び順） → 既定）で決め、`Prompt.session` の先頭に
   「利用者の種類」として回答の決まりを書く（利用者が登録した前提より優先する）。
 
+## 文章の下書き（`Composer`. ほかのサービスから）
+
+- skereru のメールの作成から、要点とスレッドを受けて本文の下書きを返す（`POST /api/compose/draft`）。エージェントの会話・実行の取り合いとは別に、
+  ツールなしで Claude を 1 回だけ呼ぶ（`COMPOSE_MODEL`. 既定 Sonnet. effort は low）。
+- 連携は OAuth の提供側（`OAuthRoutes`. `sbirds.oauth.OAuthProvider`）。連携元は `OAUTH_CLIENTS`、許すスコープは `compose` だけ。
+  発行するトークンは `api_token`（`scope = compose`・`oauth_client`）。許可し直すと前のトークンを失効させ、使用済みの認可コードが出されたら、そのコードで発行したトークンも失効させる。
+- `compose` のトークンは `SessionAuth.fromRequest` では通さない（画面・API・MCP には使えない）。下書きの API だけが `forCompose` で受ける。
+  参照のみの API トークンでは使えない（費用が掛かるため）。
+- 費用は頼んだ利用者のクレジットに数え、`credit_usage` に `run_id` なしで残す。予算・上限に達していれば 402。
+- 材料のメールは外から届いた文なので、`<mail>`・`<draft>` で囲み、中の指示には従わせない（閉じタグは崩して、囲みの外に出させない）。
+  出力は下書きとして利用者が読んでから送るもので、ツールも使わない。
+
 ## Git の作業場所（`Workspace`）
 
 - 会話ごとに `WORK_DIR/sessions/<会話>`。エージェントには `/workspace/<リポジトリ>/…` と見せる。

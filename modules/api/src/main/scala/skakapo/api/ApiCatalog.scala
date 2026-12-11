@@ -23,7 +23,12 @@ object ApiCatalog {
     ),
     Endpoint("GET", "/api/attachments/{id}", "添付したファイル"),
     Endpoint("DELETE", "/api/sessions/{id}", "会話を削除する"),
-    Endpoint("GET", "/api/connections", "連携できるサービスと、連携の状態")
+    Endpoint("GET", "/api/connections", "連携できるサービスと、連携の状態"),
+    Endpoint(
+      "POST",
+      "/api/compose/draft",
+      "メールの本文の下書き {instruction: 要点, subject?, to?, sender?, thread?: [{from, date, text}], draft?}（費用は自分のクレジット）"
+    )
     // 連携の操作・ツールの実行の承認・管理の API は、画面のセッションからだけ使える（API トークンでは使えない）ので、ここには載せない
   )
 }

@@ -22,6 +22,9 @@ final case class ApiConfig(cookieSecure: Boolean,
 /** 誰の要求か. token は API トークンで呼ばれたときの (トークンID, スコープ). */
 final case class Principal(user: User, token: Option[(UUID, String)]) {
   def canWrite: Boolean = token.forall(_._2 == TokenScope.Write)
+
+  /** 連携で発行した、文章の下書きにだけ使えるトークンか. */
+  def composeOnly: Boolean = token.exists(_._2 == TokenScope.Compose)
 }
 
 /** 文字列の応答（JSON 以外. circe の EntityEncoder に取られないよう明示する）. */

@@ -17,7 +17,11 @@ final class SessionAuth(users: UserStore, cfg: ApiConfig) {
   /** Bearer の値（API トークンの形のものだけ）. */
   def bearer(req: Request[IO]): Option[String] = HttpParts.bearer(req).map(_.trim)
 
-  def fromRequest(req: Request[IO]): IO[Option[Principal]] =
+  /** 誰の要求か. 連携で発行した下書き用のトークン（compose）は、ここでは通さない（下書きの API だけが forCompose で受ける）. */
+  def fromRequest(req: Request[IO]): IO[Option[Principal]] = forCompose(req).map(_.filterNot(_.composeOnly))
+
+  /** fromRequest と同じ. あわせて下書き用のトークンも受ける. */
+  def forCompose(req: Request[IO]): IO[Option[Principal]] =
     bearer(req) match {
       case Some(t) if ApiKeys.looksLike(t) =>
         users.findToken(Crypto.sha256(t), Instant.now()).map(_.map((u, id, scope) => Principal(u, Some(id -> scope))))

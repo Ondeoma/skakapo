@@ -755,12 +755,17 @@ final case class StatsDto(nodes: List[NodeDto], queued: Int, running: Int, runs2
 
 // ------------------------------------------------------------------ API トークン
 
-/** API トークン. scope は read（参照だけ）か write（変更も）. 日時は UTC の ISO 8601. */
+/**
+ * API トークン. scope は read（参照だけ）か write（変更も）. 日時は UTC の ISO 8601.
+ * compose は、ほかのサービス（skereru など）に連携で発行するもので、文章の下書き（/api/compose/…）にだけ使える（画面からは作れない）.
+ */
 object TokenScope {
   val Read = "read"
   val Write = "write"
+  val Compose = "compose"
   val all: List[String] = List(Read, Write)
-  def label(s: String): String = if (s == Write) "読み書き" else "参照のみ"
+  def label(s: String): String =
+    if (s == Write) "読み書き" else if (s == Compose) "文章の下書きだけ（連携）" else "参照のみ"
 }
 
 final case class ApiTokenDto(id: UUID,
@@ -789,3 +794,22 @@ object ToolNames {
     case i => Some(name.take(i) -> name.drop(i + Sep.length)).filter { case (s, t) => s.nonEmpty && t.nonEmpty }
   }
 }
+
+// ------------------------------------------------------------------ 文章の下書き（ほかのサービスから）
+
+/** 下書きの材料のメール（返信するスレッドの1通）. date は表示用の文字列. */
+final case class ComposeMailDto(from: String, date: String, text: String) derives Encoder.AsObject, Decoder
+
+/**
+ * メールの本文の下書きを頼む. instruction は利用者が書いた要点（「了解。来週火曜の午後で」など）.
+ * thread は返信するスレッド（古い順. 新規のメールなら空）、draft はすでに書いてある本文（引用・署名を除く. 空でよい）.
+ */
+final case class ComposeDraftReq(instruction: String,
+                                 subject: String = "",
+                                 to: List[String] = Nil,
+                                 sender: Option[String] = None,
+                                 thread: List[ComposeMailDto] = Nil,
+                                 draft: String = "") derives Encoder.AsObject, Decoder
+
+/** 下書き（本文だけ. 件名・引用・署名は含まない）と、使った費用（ドル）. */
+final case class ComposeDraftDto(text: String, model: String, costUsd: Double) derives Encoder.AsObject, Decoder

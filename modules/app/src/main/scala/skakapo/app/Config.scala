@@ -54,6 +54,18 @@ object Config {
         case n if n >= 0 && n <= 64 => Right(n)
         case _ => Left("WORKER_SLOTS は 0〜64 にしてください（0 は画面と API だけのノード）")
       }
+      // 文章の下書きを頼めるサービス（OAuth の連携元）. 許せるスコープは compose（下書き）だけ
+      oauthClients <- sbirds.oauth.OAuthClient.fromEnv(sbirds.oauth.OAuthClient.Rules(
+        scopes = List(skakapo.shared.TokenScope.Compose),
+        default = List(skakapo.shared.TokenScope.Compose),
+        scopeError = Some(id => s"OAUTH_CLIENTS の $id の scopes に使えるのは compose だけです"),
+        duplicateError = Some("OAUTH_CLIENTS の id が重なっています")
+      ))
+      // 文章の下書きのモデル（既定は Sonnet. 一覧にないモデルは断る）
+      composeModel <- opt("COMPOSE_MODEL").getOrElse(skakapo.agent.Composer.DefaultModel) match {
+        case m if skakapo.shared.Models.all.exists(_._1 == m) => Right(m)
+        case m => Left(s"COMPOSE_MODEL の $m は使えません（${skakapo.shared.Models.all.map(_._1).mkString("・")}）")
+      }
       // 待ち受けるアドレス（既定 0.0.0.0. 開発用のログインのときは 127.0.0.1）
       bind <- bindHost(devLogin)
       // 開発用のログイン（名前だけで管理者にもなれる）は、手元からしか届かないようにする
@@ -85,7 +97,9 @@ object Config {
       slots = slots,
       workDir = opt("WORK_DIR").getOrElse("work"),
       bindHost = bind,
-      outbound = outbound
+      outbound = outbound,
+      oauthClients = oauthClients,
+      composeModel = composeModel
     )).left.map(new IllegalArgumentException(_))
   )
 }
