@@ -115,6 +115,9 @@ object Main extends IOApp.Simple {
           (_, p) => CacheNotice.decode(p).traverse_(CacheNotice.forgetLocal(_, hosts.apps, clouds, conns))
         ).background
         claude = Claude.fromEnv
+        // リポジトリの控え（ミラー）は、実行を受け持つノードだけが持つ
+        mirrors <- if cfg.slots > 0 then Mirrors.resource(workBase).map(Some(_))
+        else Resource.pure[IO, Option[Mirrors]](None)
         runner = new Runner(
           store,
           users,
@@ -127,9 +130,14 @@ object Main extends IOApp.Simple {
           workBase,
           credits,
           box,
-          clouds
+          clouds,
+          mirrors
         )
-        _ <- purgeLoop(users, connStore, store, workBase, new JobLock(xa, cfg.node)).background
+        _ <- purgeLoop(users, connStore, store, workBase, mirrors, new JobLock(xa, cfg.node)).background
+        // 起動の 2 分後と、そのあと 1 日ごとに、共有アカウントのあるリポジトリの控えを温める
+        _ <- mirrors.traverse_(_ =>
+          Periodic.run(2.minutes, 24.hours, ErrorCode.MirrorWarmFailed)(runner.warmMirrors).background.void
+        )
         // 実行を取り合う（WORKER_SLOTS=0 のノードは画面と API だけ）
         _ <- if cfg.slots > 0 then new WorkerPool(store, nodes, runner, PoolConfig(cfg.node, version, cfg.slots)).run
         else Resource.unit[IO]
@@ -212,18 +220,20 @@ object Main extends IOApp.Simple {
   }
 
   /**
-   * 期限の切れたセッション・連携の途中の状態・会話に使われなかった画像・7日使っていない作業場所を消す（1時間ごと）.
+   * 期限の切れたセッション・連携の途中の状態・会話に使われなかった画像・7日使っていない作業場所・30日使っていないリポジトリの控えを消す（1時間ごと）.
    * DB の分は複数台の構成では1ノードだけが動く. 作業場所はノードごとのディスクなので、各ノードで消す.
    */
   private def purgeLoop(users: UserStore,
                         conns: ConnectionStore,
                         sessions: SessionStore,
                         workBase: java.nio.file.Path,
+                        mirrors: Option[Mirrors],
                         lock: JobLock): IO[Unit] =
     Periodic.run(1.minute, 1.hour, ErrorCode.PurgeFailed)(
       lock.exclusive("purge", 50.minutes)(
         (IO.realTimeInstant.flatMap(users.purgeExpired) *> conns.purge *> sessions.purgeAttachments).void
-      ) *> purgeWorkspaces(workBase)
+      ) *> purgeWorkspaces(workBase) *>
+        mirrors.traverse_(_.purge(Mirrors.Keep, Mirrors.MaxBytes))
     ).void
 
   private def purgeWorkspaces(base: java.nio.file.Path): IO[Unit] = IO.blocking {

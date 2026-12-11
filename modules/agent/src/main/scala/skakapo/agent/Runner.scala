@@ -32,7 +32,8 @@ final class Runner(sessions: SessionStore,
                    workBase: Path,
                    credits: Credits,
                    box: Option[skakapo.auth.SecretBox],
-                   clouds: CloudClients) {
+                   clouds: CloudClients,
+                   mirrors: Option[Mirrors] = None) {
 
   private val MaxResultChars = 30000
 
@@ -136,6 +137,25 @@ final class Runner(sessions: SessionStore,
       }
     }.map(_.flatten.toMap)
 
+  /**
+   * リポジトリの控え（ミラー）を温める: 共有アカウントを結び付けた有効なリポジトリについて、なければ作り、あれば最新にする.
+   * 共有アカウントのないリポジトリは、最初の依頼のときに作る（利用者の資格情報は、依頼の外では使わない）.
+   */
+  def warmMirrors: IO[Unit] =
+    mirrors.traverse_ { m =>
+      config.repositories(enabledOnly = true).map(_.filter(_.accountId.nonEmpty)).flatMap { repos =>
+        repoCreds(repos, None).flatMap { creds =>
+          repos.parTraverseN(Mirrors.WarmParallel) { r =>
+            creds.get(r.name).traverse(_.fresh).flatMap {
+              case Some(Right(c)) => m.refresh(r.url, Some(c.auth.copy(url = r.url)))
+              case Some(Left(e)) => Log.report(ErrorCode.MirrorWarmFailed, s"${r.name}: $e")
+              case None => IO.unit
+            }
+          }.void
+        }
+      }
+    }
+
   /** 実行する. cancelled は取り消しの合図（借りを延ばすときに分かる）. 終わった状態（done・failed・cancelled）と、失敗の理由を返す. */
   def run(r: Run, cancelled: IO[Boolean], node: String): IO[(String, Option[String])] =
     sessions.find(r.sessionId).flatMap {
@@ -187,7 +207,7 @@ final class Runner(sessions: SessionStore,
             )
           )
           _ <- broken.traverse_(b => note(s, "note", s"連携しているサービスのうち、$b"))
-          ws = Workspace.forSession(workBase, s.id)
+          ws = Workspace.forSession(workBase, s.id, mirrors)
           // 題名が仮のものなら、エージェントが set_title で決める（利用者が付けた題名は変えない）
           onTitle = Option.when(s.titleAuto)((t: String) => sessions.setTitle(s.id, t, byAgent = true).void)
           creds <- repoCreds(k.repos, git)
@@ -390,7 +410,7 @@ final class Runner(sessions: SessionStore,
       }
     else {
       val needs = need.map(_._1.id).toSet
-      calls.traverse { c =>
+      def exec(c: ToolCall): IO[ToolOutcome] = {
         val held: Option[String] =
           if !needs.contains(c.id) then None
           else
@@ -400,18 +420,20 @@ final class Runner(sessions: SessionStore,
               case Some(x) if x.decision == Approval.Approved && x.executed => Some(Runner.UnknownText)
               case _ => Some(Runner.RejectedText)
             }
+        cancelled.ifM(
+          IO.pure(ToolOutcome(Out.err("利用者が止めたので、実行しませんでした"))),
+          held match {
+            case Some(why) => IO.pure(ToolOutcome(Out.err(why)))
+            case None =>
+              IO.whenA(needs.contains(c.id))(sessions.markExecuted(s.id, c.id)) *>
+                Telemetry.span("agent.tool", "tool" -> c.name)(tools.run(c.name, c.input)).handleError(e =>
+                  ToolOutcome(Out.err(s"ツールの実行に失敗しました（${e.getClass.getSimpleName}: ${Text.errMsg(e, 300)}）"))
+                )
+          }
+        )
+      }
+      def record(c: ToolCall, o: ToolOutcome): IO[ContentBlockParam] =
         for {
-          o <- cancelled.ifM(
-            IO.pure(ToolOutcome(Out.err("利用者が止めたので、実行しませんでした"))),
-            held match {
-              case Some(why) => IO.pure(ToolOutcome(Out.err(why)))
-              case None =>
-                IO.whenA(needs.contains(c.id))(sessions.markExecuted(s.id, c.id)) *>
-                  Telemetry.span("agent.tool", "tool" -> c.name)(tools.run(c.name, c.input)).handleError(e =>
-                    ToolOutcome(Out.err(s"ツールの実行に失敗しました（${e.getClass.getSimpleName}: ${Text.errMsg(e, 300)}）"))
-                  )
-            }
-          )
           _ <- Metrics.count(
             "skakapo.tools.calls",
             "tool" -> ToolNames.split(c.name).fold(c.name)(_._1 + "__*"),
@@ -432,6 +454,10 @@ final class Runner(sessions: SessionStore,
           ToolResultBlockParam.builder().toolUseId(c.id).content(Text.clip(o.out.text, MaxResultChars))
             .isError(o.out.isError).build()
         )
+      // 続けて呼んだリポジトリの取り出しは、並行に実行する（結果は呼んだ順に会話に残す）
+      Runner.batches(calls)(c => Toolset.parallelKey(c.name, c.input)).flatTraverse {
+        case List(c) => exec(c).flatMap(record(c, _)).map(List(_))
+        case b => b.parTraverseN(Runner.MaxParallelTools)(exec).flatMap(os => b.zip(os).traverse(record.tupled))
       }.flatMap { results =>
         val user = MessageParam.ofUserOfContentBlockParams(results.asJava)
         sessions.appendTranscript(s.id, Jsons.encodeTranscript(List(user)), r.id, node).flatMap {
@@ -481,6 +507,22 @@ final class Runner(sessions: SessionStore,
 }
 
 object Runner {
+
+  /** 並行に実行するツール（リポジトリの取り出し）の、同時に動かす数の上限. */
+  val MaxParallelTools = 4
+
+  /**
+   * ツールの呼び出しを、順に実行するまとまりに分ける. key があるもの（並行にしてよいもの）が続けば 1 つのまとまりにする.
+   * 同じ key（同じリポジトリの取り出し）がまとまりの中にもうあれば、そこで分ける（同じ場所を同時に触らせない）.
+   */
+  def batches(calls: List[ToolCall])(key: ToolCall => Option[String]): List[List[ToolCall]] =
+    calls.foldLeft(List.empty[(Set[String], List[ToolCall])]) { (acc, c) =>
+      (key(c), acc) match {
+        case (Some(k), (ks, cs) :: rest) if ks.nonEmpty && !ks.contains(k) => (ks + k, c :: cs) :: rest
+        case (Some(k), _) => (Set(k), List(c)) :: acc
+        case (None, _) => (Set.empty[String], List(c)) :: acc
+      }
+    }.reverse.map(_._2.reverse)
 
   /** メールアドレスが分からないときの、コミットの作者のメール. */
   val NoEmail = "skakapo@localhost"

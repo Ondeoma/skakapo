@@ -101,4 +101,6 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case CacheNoticeFailed extends ErrorCode("SKAKAPO-9208", 500, "ほかのノードへ、覚えたトークンを捨てる知らせを送れませんでした")
   case CacheNoticeHandlerFailed extends ErrorCode("SKAKAPO-9209", 500, "ほかのノードからの、覚えたトークンを捨てる知らせの処理に失敗しました")
   case CacheNoticeDisconnected extends ErrorCode("SKAKAPO-9210", 500, "ノード間の知らせを受ける接続が切れました（つなぎ直します）")
+  case MirrorFailed extends ErrorCode("SKAKAPO-9211", 500, "リポジトリの控え（ミラー）を作れないか、更新できませんでした")
+  case MirrorWarmFailed extends ErrorCode("SKAKAPO-9212", 500, "リポジトリの控え（ミラー）の温めか掃除に失敗しました")
 }

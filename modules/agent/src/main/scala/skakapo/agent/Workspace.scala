@@ -39,7 +39,7 @@ object Out {
  * エージェントには /workspace/<リポジトリ>/… というパスで見せる. 作業場所の外・.git の中は触らせない.
  * ほかのノードが続きを引き継いだときは作業場所がないので、取り出し直して push 済みのブランチから続ける.
  */
-final class Workspace(val root: Path) {
+final class Workspace(val root: Path, mirrors: Option[Mirrors] = None) {
 
   val Prefix = "/workspace"
 
@@ -98,7 +98,18 @@ final class Workspace(val root: Path) {
    * git を実行する. auth があれば、その実行のあいだだけ HTTP の認証のヘッダーにする（.git/config やプロセスの引数には残さない）.
    * リポジトリの中身で git の動きを変えさせない（シンボリックリンクは普通のファイルとして取り出し、フック・fsmonitor・ext の転送は使わない）.
    */
-  def git(dir: Path, auth: Option[GitAuth], timeout: FiniteDuration, args: String*): IO[(Int, String)] = IO.blocking {
+  def git(dir: Path, auth: Option[GitAuth], timeout: FiniteDuration, args: String*): IO[(Int, String)] =
+    exec(dir, None, auth, timeout, args)
+
+  /** bare のリポジトリ（gitDir. root の中）で git を実行する（ミラーの更新など）. */
+  def gitBare(gitDir: Path, auth: Option[GitAuth], timeout: FiniteDuration, args: String*): IO[(Int, String)] =
+    exec(root, Some(gitDir), auth, timeout, args)
+
+  private def exec(dir: Path,
+                   gitDir: Option[Path],
+                   auth: Option[GitAuth],
+                   timeout: FiniteDuration,
+                   args: Seq[String]): IO[(Int, String)] = IO.blocking {
     val pb = new ProcessBuilder(("git" +: args).asJava).directory(dir.toFile).redirectErrorStream(true)
     val env = pb.environment()
     // サーバーの環境変数（API キー・APP_SECRET・DB のパスワードなど）を git とその子に渡さない. 要るものだけを入れ直す
@@ -107,8 +118,9 @@ final class Workspace(val root: Path) {
     inherited.foreach((k, v) => env.put(k, v))
     env.put("HOME", Workspace.emptyHome.toString)
     // リポジトリの場所を明示する（親の階層を探させない. 作業場所に置かれた偽の管理ファイルを使わせない）
+    gitDir.foreach(g => env.put("GIT_DIR", g.toString))
     if dir.startsWith(root) then {
-      if dir != root then {
+      if dir != root && gitDir.isEmpty then {
         env.put("GIT_DIR", dir.resolve(".git").toString)
         env.put("GIT_WORK_TREE", dir.toString)
       }
@@ -159,6 +171,9 @@ final class Workspace(val root: Path) {
 
   /**
    * リポジトリを取り出す. すでにあれば最新を取り込むだけ. branch を指定したら、そのブランチ（なければ既定のブランチから作る）にする.
+   * ノードに控え（ミラー）があれば、それを最新にしてから取り出す（全履歴. 2 回目からは差分を取り込むだけ）.
+   * なければ、既定のブランチの最新の 1 件だけを浅く取り出し（Bitbucket などが全履歴のパックを作るのを待たないため）、控えは裏で作る.
+   * 浅いときに履歴が要れば git_log が取り足す（deepen）. 浅いままでも、その上に積んだコミットは push できる.
    */
   def checkout(repo: RepositoryDto, auth: Option[GitAuth], branch: Option[String]): IO[Out] = {
     val dir = repoDir(repo.name)
@@ -170,8 +185,14 @@ final class Workspace(val root: Path) {
       else
         IO.blocking {
           Files.createDirectories(root); if Files.exists(dir, LinkOption.NOFOLLOW_LINKS) then Workspace.deleteTree(dir)
-        } *>
-          git(root, token, 10.minutes, "clone", "--no-tags", repo.url, repo.name).map(ok(_, "git clone").as("取り出しました"))
+        } *> mirrors.fold(shallowClone(repo, token)) { m =>
+          // ノードの控え（ミラー）があればそこから. なければ浅く取り出し、控えは裏で作る（次の会話から使う）
+          m.cloneTo(repo.url, token, this, repo.name, repo.defaultBranch).flatMap {
+            case Some(r) => IO.pure(r.as("取り出しました"))
+            case None =>
+              shallowClone(repo, token).flatTap(r => IO.whenA(r.isRight)(m.buildInBackground(repo.url, token)))
+          }
+        }
     prepare.flatMap {
       case Left(e) => IO.pure(Out.err(e))
       case Right(how) =>
@@ -180,15 +201,11 @@ final class Workspace(val root: Path) {
           case Some(b) if !Workspace.validBranch(b) =>
             IO.pure(Left("branch は英数字と . _ / - だけの名前にしてください（- で始めない・.. を含めない）"))
           case Some(b) =>
-            git(dir, token, 1.minute, "rev-parse", "--verify", "--quiet", s"refs/remotes/origin/$b").flatMap {
-              (code, _) =>
-                if code == 0 then
-                  git(dir, None, 1.minute, "checkout", "-B", b, s"origin/$b").map(ok(_, "git checkout").void)
-                else
-                  git(dir, None, 1.minute, "checkout", "-B", b, s"origin/${repo.defaultBranch}").map(ok(
-                    _,
-                    "git checkout"
-                  ).void)
+            fetchBranch(dir, token, repo, b).flatMap {
+              case Left(e) => IO.pure(Left(e))
+              case Right(exists) =>
+                val from = if exists then s"origin/$b" else s"origin/${repo.defaultBranch}"
+                git(dir, None, 1.minute, "checkout", "-B", b, from).map(ok(_, "git checkout").void)
             }
         }
         switch.flatMap {
@@ -201,6 +218,111 @@ final class Workspace(val root: Path) {
         }
     }
   }
+
+  /** 既定のブランチの最新の 1 件だけを浅く取り出す. */
+  private def shallowClone(repo: RepositoryDto, token: Option[GitAuth]): IO[Either[String, String]] =
+    git(
+      root,
+      token,
+      10.minutes,
+      "clone",
+      "--no-tags",
+      "--depth",
+      "1",
+      "--single-branch",
+      "--branch",
+      repo.defaultBranch,
+      repo.url,
+      repo.name
+    ).map(ok(_, "git clone").as("取り出しました"))
+
+  /**
+   * ブランチを origin から取り込む（既定のブランチだけを取り出しているので、ほかのブランチは名前を指定して取る）.
+   * Right(true): あった. Right(false): origin にない. Left: 取り込めなかった.
+   */
+  private def fetchBranch(dir: Path,
+                          token: Option[GitAuth],
+                          repo: RepositoryDto,
+                          b: String): IO[Either[String, Boolean]] =
+    if b == repo.defaultBranch then IO.pure(Right(true))
+    else
+      // ls-remote --exit-code: 見つからなければ 2 を返す（git の文言は LANG で変わるので、終了コードで見分ける）
+      git(dir, token, 1.minute, "ls-remote", "--exit-code", "--heads", "origin", s"refs/heads/$b").flatMap {
+        case (2, _) => IO.pure(Right(false))
+        case (0, _) =>
+          isShallow(dir).flatMap { shallow =>
+            val depth = if shallow then List("--depth", "1") else Nil
+            git(
+              dir,
+              token,
+              3.minutes,
+              ("fetch" :: "--no-tags" :: depth ::: List("origin", s"+refs/heads/$b:refs/remotes/origin/$b"))*
+            ).map(ok(_, "git fetch").as(true))
+          }
+        case r => IO.pure(ok(r, "git ls-remote").as(false))
+      }
+
+  private def isShallow(dir: Path): IO[Boolean] =
+    git(dir, None, 30.seconds, "rev-parse", "--is-shallow-repository").map(r => r._1 == 0 && r._2.trim == "true")
+
+  /**
+   * コミットの履歴を見る. 浅く取り出していて足りなければ、origin から取り足す（all なら全部. 取り足すときだけ資格情報を使う）.
+   */
+  def log(repo: RepositoryDto, auth: Option[GitAuth], path: Option[String], max: Int, all: Boolean): IO[Out] =
+    checkedOut(repo) { dir =>
+      val token = auth.map(_.copy(url = repo.url))
+      val n = max.max(1).min(Workspace.MaxLog)
+      val target: Either[String, List[String]] = path.filter(_.trim.nonEmpty) match {
+        case None => Right(Nil)
+        case Some(p) =>
+          resolve(if p.trim.startsWith("/") then p else s"${repo.name}/$p").flatMap(r =>
+            Either.cond(r.startsWith(dir), List("--", dir.relativize(r).toString), s"${repo.name} の中のパスを指定してください: $p")
+          )
+      }
+      target match {
+        case Left(e) => IO.pure(Out.err(e))
+        case Right(paths) =>
+          val deepen: IO[Either[String, Unit]] = isShallow(dir).flatMap {
+            case false => IO.pure(Right(()))
+            case true if all || paths.nonEmpty =>
+              // パスで絞るときは何件さかのぼれば足りるか分からないので、全部を取る
+              git(dir, token, 10.minutes, "fetch", "--no-tags", "--unshallow", "origin").map(ok(_, "git fetch").void)
+            case true =>
+              git(dir, None, 30.seconds, "rev-list", "--count", "HEAD").flatMap { (_, c) =>
+                val have = c.trim.toIntOption.getOrElse(0)
+                if have >= n then IO.pure(Right(()))
+                else
+                  git(dir, token, 5.minutes, "fetch", "--no-tags", s"--deepen=${n - have}", "origin").map(ok(
+                    _,
+                    "git fetch"
+                  ).void)
+              }
+          }
+          deepen.flatMap {
+            case Left(e) => IO.pure(Out.err(e))
+            case Right(_) =>
+              (
+                git(
+                  dir,
+                  None,
+                  30.seconds,
+                  (List("log", s"--max-count=$n", "--date=iso", "--format=%h %ad %an%n    %s") ++ paths)*
+                ),
+                isShallow(dir)
+              ).mapN { (r, shallow) =>
+                ok(r, "git log").fold(
+                  Out.err,
+                  t =>
+                    Out(
+                      (if t.isBlank then "（コミットはありません）" else skakapo.core.Text.clip(t, 30000)) +
+                        (if shallow then "\n（履歴の一部だけを取り出しています。もっと古いものは max_count を増やすか all を true にしてください）"
+                         else "")
+                    )
+                )
+              }
+          }
+      }
+    }
 
   /** 取り出したリポジトリの場所（まだなら、その旨のエラー）. */
   private def checkedOut(repo: RepositoryDto)(f: Path => IO[Out]): IO[Out] = {
@@ -420,6 +542,9 @@ final class Workspace(val root: Path) {
 
 object Workspace {
 
+  /** git_log で一度に見せるコミットの数の上限. */
+  val MaxLog = 200
+
   /** git に受け継ぐ環境変数（コマンドの場所・言語・一時ファイル・プロキシ・証明書だけ）. */
   val PassEnv: List[String] = List(
     "PATH",
@@ -482,8 +607,8 @@ object Workspace {
       finally s.close()
     }
 
-  def forSession(base: Path, sessionId: java.util.UUID): Workspace =
-    new Workspace(base.resolve("sessions").resolve(sessionId.toString).toAbsolutePath.normalize())
+  def forSession(base: Path, sessionId: java.util.UUID, mirrors: Option[Mirrors] = None): Workspace =
+    new Workspace(base.resolve("sessions").resolve(sessionId.toString).toAbsolutePath.normalize(), mirrors)
 }
 
 /**

@@ -12,6 +12,7 @@ import skakapo.shared.{AgentSettings, OAuthConfig, RepositoryDto, ServiceDto, To
 
 import java.nio.file.{Files, Path}
 import java.util.UUID
+import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
 class AgentSpec extends CatsEffectSuite {
@@ -185,6 +186,166 @@ class AgentSpec extends CatsEffectSuite {
       d2 <- ws.diff(repo)
       _ = assert(!d2.isError && !d2.text.contains("evil"), d2.text)
     } yield ()
+  }
+
+  test("浅く取り出しても push でき、履歴は git_log が取り足す. 別のブランチは名前を指定して取る") {
+    val base = tmp()
+    val origin = base.resolve("origin.git")
+    val seed = base.resolve("seed")
+    val ws = Workspace.forSession(base, UUID.randomUUID())
+    val repo = RepositoryDto(UUID.randomUUID(), "demo", origin.toUri.toString, "main", "", "", "", true)
+    val sec = scala.concurrent.duration.Duration(30, "s")
+    def g(dir: Path, args: String*) = ws.git(dir, None, sec, args*).map(r => assertEquals(r._1, 0, r._2))
+    def commit(n: Int) =
+      IO.blocking(Files.writeString(seed.resolve("README.md"), s"v$n\n")) *> g(seed, "add", "-A") *>
+        g(seed, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-m", s"msg$n")
+    def count(dir: Path) = ws.git(dir, None, sec, "rev-list", "--count", "HEAD").map(_._2.trim.toInt)
+    for {
+      _ <- IO.blocking(Files.createDirectories(seed))
+      _ <- g(base, "init", "--bare", "-b", "main", origin.toString)
+      _ <- g(seed, "init", "-b", "main")
+      _ <- (1 to 5).toList.traverse_(commit)
+      _ <- g(seed, "push", origin.toString, "main")
+      _ <- g(seed, "push", origin.toString, "main:refs/heads/skakapo/old")
+      co <- ws.checkout(repo, None, None)
+      _ = assert(!co.isError, co.text)
+      dir = ws.repoDir("demo")
+      _ <- count(dir).map(assertEquals(_, 1))
+      // 浅いまま、skakapo/ のブランチにコミットして push できる
+      _ <- IO.blocking(Files.writeString(dir.resolve("README.md"), "shallow\n"))
+      pushed <- ws.commitAndPush(repo, "skakapo/shallow", "浅いまま直す", None, ("t", "t@example.com"))
+      _ = assert(!pushed.isError, pushed.text)
+      ls <- ws.git(base, None, sec, "--git-dir", origin.toString, "log", "--format=%s", "skakapo/shallow")
+      _ = assertEquals(ls._2.linesIterator.toList, List("浅いまま直す", "msg5", "msg4", "msg3", "msg2", "msg1"))
+      // git_log: 足りない分だけ取り足す（HEAD は push したコミット）
+      l3 <- ws.log(repo, None, None, 3, all = false)
+      _ = assert(
+        !l3.isError && l3.text.contains("msg5") && l3.text.contains("msg4") && !l3.text.contains("msg3"),
+        l3.text
+      )
+      _ = assert(l3.text.contains("履歴の一部"), l3.text)
+      all <- ws.log(repo, None, Some("README.md"), 20, all = false)
+      _ = assert(!all.isError && all.text.contains("msg1") && !all.text.contains("履歴の一部"), all.text)
+      bad <- ws.log(repo, None, Some("/workspace/other"), 20, all = false)
+      _ = assert(bad.isError, bad.text)
+      // ほかのノードが引き継いだとき: push 済みのブランチを取り出して続ける
+      ws2 = Workspace.forSession(base, UUID.randomUUID())
+      co2 <- ws2.checkout(repo, None, Some("skakapo/shallow"))
+      _ = assert(!co2.isError && co2.text.contains("skakapo/shallow"), co2.text)
+      _ <- IO.blocking(assertEquals(Files.readString(ws2.repoDir("demo").resolve("README.md")), "shallow\n"))
+      // origin にないブランチは、既定のブランチから作る
+      co3 <- ws2.checkout(repo, None, Some("skakapo/new"))
+      _ = assert(!co3.isError && co3.text.contains("skakapo/new"), co3.text)
+      _ <- IO.blocking(assertEquals(Files.readString(ws2.repoDir("demo").resolve("README.md")), "v5\n"))
+      co4 <- ws2.checkout(repo, None, Some("skakapo/old"))
+      _ = assert(!co4.isError, co4.text)
+    } yield ()
+  }
+
+  test("控え（ミラー）: 初回は浅く取り出して裏で控えを作り、次の会話からは控えから全履歴で取り出す") {
+    val base = tmp()
+    val origin = base.resolve("origin.git")
+    val seed = base.resolve("seed")
+    val repo = RepositoryDto(UUID.randomUUID(), "demo", origin.toUri.toString, "main", "", "", "", true)
+    val sec = scala.concurrent.duration.Duration(30, "s")
+    Mirrors.resource(base).use { m =>
+      def ws() = Workspace.forSession(base, UUID.randomUUID(), Some(m))
+      val w0 = ws()
+      def g(dir: Path, args: String*) = w0.git(dir, None, sec, args*).map(r => assertEquals(r._1, 0, r._2))
+      def count(w: Workspace) = w.git(w.repoDir("demo"), None, sec, "rev-list", "--count", "HEAD").map(_._2.trim.toInt)
+      for {
+        _ <- IO.blocking(Files.createDirectories(seed))
+        _ <- g(base, "init", "--bare", "-b", "main", origin.toString)
+        _ <- g(seed, "init", "-b", "main")
+        _ <- (1 to 3).toList.traverse_(n =>
+          IO.blocking(Files.writeString(seed.resolve("README.md"), s"v$n\n")) *> g(seed, "add", "-A") *>
+            g(seed, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-m", s"msg$n")
+        )
+        _ <- g(seed, "push", origin.toString, "main")
+        // 初回: 浅く取り出し、控えは裏で作る
+        w1 = ws()
+        co1 <- w1.checkout(repo, None, None)
+        _ = assert(!co1.isError, co1.text)
+        _ <- count(w1).map(assertEquals(_, 1))
+        _ <- (m.ready(repo.url).flatMap(r => if r then IO.pure(Some(())) else IO.sleep(100.millis).as(None)))
+          .untilDefinedM.timeout(30.seconds)
+        // 控えのディレクトリに、資格情報や作業場所の場所を書かない（URL だけ）
+        cfg <- IO.blocking(Files.readString(m.dirOf(repo.url).resolve("config")))
+        _ = assert(cfg.contains("+refs/heads/*:refs/heads/*") && !cfg.contains("extraHeader"), cfg)
+        // 2 回目: 控えから全履歴で取り出し、origin は本当の URL
+        _ <- IO.blocking(Files.writeString(seed.resolve("README.md"), "v4\n")) *> g(seed, "add", "-A") *>
+          g(seed, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-m", "msg4") *>
+          g(seed, "push", origin.toString, "main")
+        w2 = ws()
+        co2 <- w2.checkout(repo, None, None)
+        _ = assert(!co2.isError, co2.text)
+        _ <- count(w2).map(assertEquals(_, 4))
+        url <- w2.git(w2.repoDir("demo"), None, sec, "remote", "get-url", "origin")
+        _ = assertEquals(url._2.trim, repo.url)
+        alt <- IO.blocking(Files.exists(w2.repoDir("demo").resolve(".git/objects/info/alternates")))
+        _ = assert(!alt, "控えを参照（alternates）にしない")
+        _ <- IO.blocking(Files.writeString(w2.repoDir("demo").resolve("README.md"), "mirror\n"))
+        p <- w2.commitAndPush(repo, "skakapo/m", "控えから直す", None, ("t", "t@example.com"))
+        _ = assert(!p.isError, p.text)
+        // push 済みのブランチを、ほかの会話が控えから取り出して続ける
+        w3 = ws()
+        co3 <- w3.checkout(repo, None, Some("skakapo/m"))
+        _ = assert(!co3.isError && co3.text.contains("skakapo/m"), co3.text)
+        _ <- IO.blocking(assertEquals(Files.readString(w3.repoDir("demo").resolve("README.md")), "mirror\n"))
+        // origin を読めなくなったら（権限を外されたなど）、控えがあっても取り出さない
+        _ <- IO.blocking(Files.move(origin, base.resolve("gone.git")))
+        w4 = ws()
+        co4 <- w4.checkout(repo, None, None)
+        _ = assert(co4.isError, co4.text)
+        // 掃除: 使われていない控えを消す
+        _ <- m.purge(0.seconds, Long.MaxValue)
+        r <- m.ready(repo.url)
+        _ = assert(!r)
+      } yield ()
+    }
+  }
+
+  test("代理の起票: requester はエージェントに見せず、専用アカウントのときだけ本当の依頼者のメールを入れる") {
+    val schema = parse(
+      """{"type":"object","properties":{"title":{"type":"string"},"requester":{"type":"string"}},"required":["title","requester"]}"""
+    ).toOption.get
+    val shown = Toolset.withoutRequester(schema)
+    assertEquals(shown.hcursor.downField("properties").keys.map(_.toList), Some(List("title")))
+    assertEquals(shown.hcursor.get[List[String]]("required"), Right(List("title")))
+    val in = Json.obj("title" -> "x".asJson, "requester" -> "evil@example.com".asJson)
+    // 専用アカウント: エージェントが入れた値を、本当の依頼者で上書きする
+    assertEquals(
+      Toolset.fillRequester(schema, in, viaAgent = true, Some("taro@example.com")),
+      Right(Json.obj("title" -> "x".asJson, "requester" -> "taro@example.com".asJson))
+    )
+    // メールが分からなければ作らない
+    assert(Toolset.fillRequester(schema, in, viaAgent = true, None).isLeft)
+    // 本人のトークン: 入れない（エージェントが入れた値も除く）
+    assertEquals(
+      Toolset.fillRequester(schema, in, viaAgent = false, Some("taro@example.com")),
+      Right(Json.obj("title" -> "x".asJson))
+    )
+    // requester のないツールは、そのまま
+    val plain = parse("""{"type":"object","properties":{"title":{"type":"string"}}}""").toOption.get
+    assertEquals(Toolset.withoutRequester(plain), plain)
+    assertEquals(Toolset.fillRequester(plain, in, viaAgent = true, Some("taro@example.com")), Right(in))
+  }
+
+  test("リポジトリの取り出しは、続けて呼んだものをまとめて並行に実行する（同じリポジトリは分ける）") {
+    def c(id: String, name: String, repo: String) = ToolCall(id, name, Json.obj("repository" -> repo.asJson))
+    val calls = List(
+      c("1", "checkout_repository", "a"),
+      c("2", "checkout_repository", "b"),
+      c("3", "checkout_repository", "a"),
+      c("4", "list_files", "a"),
+      c("5", "checkout_repository", "c"),
+      c("6", "checkout_repository", "d")
+    )
+    assertEquals(
+      Runner.batches(calls)(x => Toolset.parallelKey(x.name, x.input)).map(_.map(_.id)),
+      List(List("1", "2"), List("3"), List("4"), List("5", "6"))
+    )
+    assertEquals(Toolset.parallelKey("git_diff", Json.obj("repository" -> "a".asJson)), None)
   }
 
   test("Git の認証のヘッダーは、リポジトリのホストにだけ付ける") {

@@ -106,6 +106,18 @@ final class Toolset(linked: List[Linked],
            write = false
          ),
          Builtin(
+           "git_log",
+           "取り出したリポジトリのコミットの履歴（新しい順）を見る。取り出しは最新の 1 件だけなので、足りない分は origin から取り足す（path を指定したとき・all が true のときは全部を取る）。",
+           schema(
+             List("repository"),
+             "repository" -> repoProp,
+             "path" -> str("このファイル・ディレクトリを変えたコミットだけ（任意. 例: /workspace/skea/modules）"),
+             "max_count" -> JsonSchema.int(s"件数（既定 20・${Workspace.MaxLog} まで）"),
+             "all" -> JsonSchema.bool("全部の履歴を取り出す")
+           ),
+           write = false
+         ),
+         Builtin(
            "commit_and_push",
            "変更をすべてコミットし、ブランチに push する（ブランチは skakapo/ で始める. 既定のブランチには push できない）。",
            schema(
@@ -196,7 +208,7 @@ final class Toolset(linked: List[Linked],
     )
     val ms = mcpTools.map((n, l, t) =>
       n -> Tool.builder().name(n).description(s"[${l.service.name}] ${Prompt.oneLine(t.info.description, 900)}")
-        .inputSchema(Jsons.inputSchema(t.schema)).build()
+        .inputSchema(Jsons.inputSchema(Toolset.withoutRequester(t.schema))).build()
     )
     val editor =
       if repos.isEmpty then Nil else List(ToolUnion.ofTextEditor20250728(ToolTextEditor20250728.builder().build()))
@@ -279,6 +291,22 @@ final class Toolset(linked: List[Linked],
         a.get[String]("pattern").toOption.fold(IO.pure(Out.err("pattern を指定してください")))(p =>
           ws.search(p, a.get[String]("path").getOrElse(ws.Prefix), a.get[String]("glob").toOption)
         ).map(ToolOutcome(_))
+      case "git_log" =>
+        IO.pure(repo(a)).flatMap(_.fold(
+          e => IO.pure(Out.err(e)),
+          r =>
+            creds.get(r.name).traverse(_.fresh).flatMap {
+              case Some(Left(e)) => IO.pure(Out.err(e))
+              case c =>
+                ws.log(
+                  r,
+                  c.flatMap(_.toOption).map(_.auth),
+                  a.get[String]("path").toOption,
+                  a.get[Int]("max_count").getOrElse(20),
+                  a.get[Boolean]("all").getOrElse(false)
+                )
+            }
+        )).map(ToolOutcome(_))
       case "git_diff" => IO.pure(repo(a)).flatMap(_.fold(e => IO.pure(Out.err(e)), ws.diff)).map(ToolOutcome(_))
       case "commit_and_push" =>
         withCreds(a) {
@@ -369,22 +397,68 @@ final class Toolset(linked: List[Linked],
         mcpTools.find(_._1 == other) match {
           case None => IO.pure(ToolOutcome(Out.err(s"ツール「$other」はありません（連携が外れたか、使えないツールです）")))
           case Some((_, l, t)) =>
-            mcp.call(l.service.mcpUrl, l.token, t.info.name, input).attempt.map {
-              case Right(r) => ToolOutcome(Out(if r.text.isEmpty then "（結果なし）" else r.text, r.isError))
-              case Left(e: McpError) => ToolOutcome(Out.err(s"${l.service.name} の呼び出しに失敗しました: ${e.message}"))
-              case Left(e) => ToolOutcome(
-                  Out.err(s"${l.service.name} の呼び出しに失敗しました（${e.getClass.getSimpleName}: ${Text.errMsg(e, 200)}）")
-                )
+            Toolset.fillRequester(t.schema, input, l.viaAgent, Option(who._2).filter(_ != Runner.NoEmail)) match {
+              case Left(e) => IO.pure(ToolOutcome(Out.err(e)))
+              case Right(in) => callMcp(l, t, in)
             }
         }
     })
   }
+
+  private def callMcp(l: Linked, t: McpTool, input: Json): IO[ToolOutcome] =
+    mcp.call(l.service.mcpUrl, l.token, t.info.name, input).attempt.map {
+      case Right(r) => ToolOutcome(Out(if r.text.isEmpty then "（結果なし）" else r.text, r.isError))
+      case Left(e: McpError) => ToolOutcome(Out.err(s"${l.service.name} の呼び出しに失敗しました: ${e.message}"))
+      case Left(e) => ToolOutcome(
+          Out.err(s"${l.service.name} の呼び出しに失敗しました（${e.getClass.getSimpleName}: ${Text.errMsg(e, 200)}）")
+        )
+    }
 }
 
 object Toolset {
 
   /** Anthropic の text editor のツールの名前. */
   val Editor = "str_replace_based_edit_tool"
+
+  /**
+   * 代理で作るときの依頼者の引数（skea の create_help_request など）. エージェントには見せず、skakapo が入れる
+   * （エージェントに書かせると、別の人の名前で作らせられるため）.
+   */
+  val RequesterArg = "requester"
+
+  private def hasRequester(schema: Json): Boolean =
+    schema.hcursor.downField("properties").downField(RequesterArg).succeeded
+
+  /** エージェントに見せるツールの入力の定義から、依頼者の引数を除く. */
+  def withoutRequester(schema: Json): Json =
+    if !hasRequester(schema) then schema
+    else
+      schema.hcursor.downField("properties").downField(RequesterArg).delete.top.getOrElse(schema).hcursor
+        .downField("required").withFocus(_.mapArray(_.filterNot(_.asString.contains(RequesterArg)))).top
+        .getOrElse(schema)
+
+  /**
+   * ツールの入力に依頼者を入れる. エージェント専用アカウントで呼ぶときは、本当の依頼者のメールを入れる（エージェントが入れた値は上書きする）.
+   * 利用者本人のトークンで呼ぶときは入れない（本人が起票者になる. エージェントが入れた値も除く）.
+   */
+  def fillRequester(schema: Json, input: Json, viaAgent: Boolean, email: Option[String]): Either[String, Json] =
+    if !hasRequester(schema) then Right(input)
+    else {
+      val rest = input.mapObject(_.remove(RequesterArg))
+      if !viaAgent then Right(rest)
+      else
+        email.filter(_.nonEmpty).map(e => rest.mapObject(_.add(RequesterArg, Json.fromString(e)))).toRight(
+          "依頼者のメールアドレスが分からないので、エージェント専用アカウントでは代理で作れません。利用者に、そのサービスと連携してもらってください。"
+        )
+    }
+
+  /**
+   * 並行に実行してよいツールなら、その対象を表す値（同じ値どうしは並行にしない）. リポジトリの取り出しだけ
+   * （時間の大半はホストがパックを作るのを待っているので、並行にすると速い. 別々のリポジトリは別の場所に取り出す）.
+   */
+  def parallelKey(name: String, input: Json): Option[String] =
+    if name == "checkout_repository" then input.hcursor.get[String]("repository").toOption.map(r => s"checkout:$r")
+    else None
 }
 
 object Links {
