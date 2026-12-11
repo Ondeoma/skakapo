@@ -30,6 +30,7 @@ final case class AppConfig(port: Int,
                            node: String,
                            slots: Int,
                            workDir: String,
+                           mirrorMaxBytes: Long,
                            bindHost: com.comcast.ip4s.Host,
                            outbound: sbirds.net.NetGuard.Policy =
                              sbirds.net.NetGuard.Policy(sbirds.net.NetGuard.Allow.Private),
@@ -115,8 +116,9 @@ object Main extends IOApp.Simple {
           (_, p) => CacheNotice.decode(p).traverse_(CacheNotice.forgetLocal(_, hosts.apps, clouds, conns))
         ).background
         claude = Claude.fromEnv
-        // リポジトリの控え（ミラー）は、実行を受け持つノードだけが持つ
-        mirrors <- if cfg.slots > 0 then Mirrors.resource(workBase).map(Some(_))
+        // リポジトリの控え（ミラー）は、実行を受け持つノードだけが持つ（MIRROR_MAX_GB=0 なら持たない）
+        mirrors <- if cfg.slots > 0 && cfg.mirrorMaxBytes > 0 then
+          Mirrors.resource(workBase, cfg.mirrorMaxBytes).map(Some(_))
         else Resource.pure[IO, Option[Mirrors]](None)
         runner = new Runner(
           store,
@@ -233,7 +235,7 @@ object Main extends IOApp.Simple {
       lock.exclusive("purge", 50.minutes)(
         (IO.realTimeInstant.flatMap(users.purgeExpired) *> conns.purge *> sessions.purgeAttachments).void
       ) *> purgeWorkspaces(workBase) *>
-        mirrors.traverse_(_.purge(Mirrors.Keep, Mirrors.MaxBytes))
+        mirrors.traverse_(m => m.purge(Mirrors.Keep, m.maxBytes))
     ).void
 
   private def purgeWorkspaces(base: java.nio.file.Path): IO[Unit] = IO.blocking {

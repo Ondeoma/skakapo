@@ -165,6 +165,12 @@
 - 会話ごとに `WORK_DIR/sessions/<会話>`。エージェントには `/workspace/<リポジトリ>/…` と見せる。
   - 作業場所の外（`..`・絶対パス）と `.git` の中は扱わない。
 - 取り出せるのは、管理者が登録したリポジトリだけ（`repository`）。
+- 取り出し（`checkout_repository`）は、ノードの控え（`Mirrors`. `WORK_DIR/mirrors/<URL の SHA-256 の先頭 32 桁>.git` の bare）を使い回す。
+  - 控えがあれば、依頼者の資格情報で fetch してから（その人がいまも読めるかを確かめる）、ハードリンクで作業場所に clone し、`origin` を本当の URL に向け直す。alternates にはしない。
+  - なければ、既定のブランチの最新 1 件だけを浅く取り出してすぐに返し、控えは裏で全履歴を取る（一時の場所に作ってから名前を変える）。浅いときの履歴は `git_log` が取り足す。
+  - 共有アカウントのあるリポジトリは、起動の 2 分後と 1 日ごとに温める。30 日使われない控えと、合計が `MIRROR_MAX_GB` を超えた分（古く使われたもの）は消す。
+  - 控えの config には URL だけを書く。控えは作業場所の外なので、エージェントのツールからは見えない。
+  - 同じ会話で続けて呼ばれた取り出しは、最大 4 件まで並行に動かす（同じリポジトリは分ける）。
 - Git の HTTP の認証は、`GIT_CONFIG_COUNT`・`GIT_CONFIG_KEY_n`・`GIT_CONFIG_VALUE_n` の環境変数で `http.extraHeader`（Basic）として渡す。
   - `.git/config`・URL・プロセスの引数には残さない。
   - あわせて `core.symlinks=false`・`core.hooksPath=/dev/null`・`core.fsmonitor=false`・`protocol.ext.allow=never` を渡し、取り出したリポジトリの中身で手元のコマンドが動かないようにする。

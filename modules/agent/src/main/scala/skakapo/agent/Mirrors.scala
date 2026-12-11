@@ -22,6 +22,7 @@ import scala.jdk.CollectionConverters.*
  *  - 会話の作業場所（/workspace）の外に置くので、エージェントのツールからは見えない.
  */
 final class Mirrors private (val base: Path,
+                             val maxBytes: Long,
                              locks: Ref[IO, Map[String, Semaphore[IO]]],
                              building: Ref[IO, Set[String]],
                              supervisor: Supervisor[IO]) {
@@ -167,17 +168,16 @@ object Mirrors {
   /** 作りかけの一時の場所の印（<キー>.git.tmp-<乱数>）. */
   val TmpMark = ".tmp-"
 
-  /** ミラーを残す日数と、合計の上限. */
+  /** ミラーを残す日数（合計の上限は MIRROR_MAX_GB）. */
   val Keep: FiniteDuration = 30.days
-  val MaxBytes: Long = 20L * 1024 * 1024 * 1024
 
   /** 起動のときの温めで、同時に作る・更新する数. */
   val WarmParallel = 2
 
-  def resource(workBase: Path): Resource[IO, Mirrors] =
+  def resource(workBase: Path, maxBytes: Long): Resource[IO, Mirrors] =
     Supervisor[IO](await = false).evalMap { sup =>
       (Ref.of[IO, Map[String, Semaphore[IO]]](Map.empty), Ref.of[IO, Set[String]](Set.empty)).mapN((l, b) =>
-        new Mirrors(workBase.resolve("mirrors").toAbsolutePath.normalize(), l, b, sup)
+        new Mirrors(workBase.resolve("mirrors").toAbsolutePath.normalize(), maxBytes, l, b, sup)
       )
     }
 

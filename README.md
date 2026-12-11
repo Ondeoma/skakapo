@@ -181,6 +181,7 @@ docker build -f deploy/docker/app.Dockerfile -t skakapo .
 | `OAUTH_CLIENTS` | 文章の下書きを頼めるサービス（JSON の配列。`scopes` は `["compose"]` だけ。下の「兄弟のサービスとの連携」） |
 | `WORKER_SLOTS` | このノードで同時に動かす実行の数（既定 2、0〜64。0 は画面と API だけのノード） |
 | `WORK_DIR` | リポジトリを取り出す作業場所（既定 `work`。7日使っていない会話の作業場所は消す） |
+| `MIRROR_MAX_GB` | リポジトリの控え（ミラー。`WORK_DIR/mirrors`）の合計の上限（GB。既定 20、0〜10000）。超えたら古く使われたものから消す。0 なら控えを持たず、毎回浅く取り出す。控えは作業場所と同じファイルシステムに置く（ハードリンクで取り出すため） |
 | `OUTBOUND_ALLOW_HOSTS` | 管理画面に入れた送り先（MCP・OAuth のトークン・Git のホスト・クラウド）へ送るとき、loopback・リンクローカルでも許す宛先（ホスト名・IP・CIDR のカンマ区切り）。社内のアドレスは既定で許す。開発用のログインのときは確かめない |
 | `OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | OIDC。IdP には Redirect URI `${PUBLIC_URL}/auth/callback`、ログアウト後の戻り先 `${PUBLIC_URL}/` を登録する |
 | `OIDC_SCOPES` | 要求するスコープ（既定 `openid profile email`） |

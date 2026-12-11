@@ -248,7 +248,7 @@ class AgentSpec extends CatsEffectSuite {
     val seed = base.resolve("seed")
     val repo = RepositoryDto(UUID.randomUUID(), "demo", origin.toUri.toString, "main", "", "", "", true)
     val sec = scala.concurrent.duration.Duration(30, "s")
-    Mirrors.resource(base).use { m =>
+    Mirrors.resource(base, Long.MaxValue).use { m =>
       def ws() = Workspace.forSession(base, UUID.randomUUID(), Some(m))
       val w0 = ws()
       def g(dir: Path, args: String*) = w0.git(dir, None, sec, args*).map(r => assertEquals(r._1, 0, r._2))

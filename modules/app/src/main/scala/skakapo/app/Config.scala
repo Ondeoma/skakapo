@@ -54,6 +54,11 @@ object Config {
         case n if n >= 0 && n <= 64 => Right(n)
         case _ => Left("WORKER_SLOTS は 0〜64 にしてください（0 は画面と API だけのノード）")
       }
+      // リポジトリの控え（ミラー）の合計の上限（GB. 0 なら控えを持たず、毎回浅く取り出す）
+      mirrorMaxGb <- int("MIRROR_MAX_GB").getOrElse(20) match {
+        case n if n >= 0 && n <= 10000 => Right(n)
+        case _ => Left("MIRROR_MAX_GB は 0〜10000 にしてください（0 はリポジトリの控えを持たない）")
+      }
       // 文章の下書きを頼めるサービス（OAuth の連携元）. 許せるスコープは compose（下書き）だけ
       oauthClients <- sbirds.oauth.OAuthClient.fromEnv(sbirds.oauth.OAuthClient.Rules(
         scopes = List(skakapo.shared.TokenScope.Compose),
@@ -100,6 +105,7 @@ object Config {
       node = opt("NODE_NAME").getOrElse(hostName).take(100),
       slots = slots,
       workDir = opt("WORK_DIR").getOrElse("work"),
+      mirrorMaxBytes = mirrorMaxGb.toLong * 1024 * 1024 * 1024,
       bindHost = bind,
       outbound = outbound,
       oauthClients = oauthClients,
