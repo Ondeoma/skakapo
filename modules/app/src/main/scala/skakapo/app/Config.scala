@@ -61,6 +61,10 @@ object Config {
         scopeError = Some(id => s"OAUTH_CLIENTS の $id の scopes に使えるのは compose だけです"),
         duplicateError = Some("OAUTH_CLIENTS の id が重なっています")
       ))
+      // 構築の道具が渡す sBirds シリーズの相手（起動のたびにサービスの設定を合わせる. 秘密を含むので secrets.env で渡す）
+      peers <- skakapo.agent.ServiceSync.parse(opt("SBIRDS_SERVICES"))
+      _ <-
+        Either.cond(peers.isEmpty || secret.isDefined, (), "SBIRDS_SERVICES を使うには APP_SECRET が要ります（シークレットを暗号化して入れるため）")
       // 文章の下書きのモデル（既定は Sonnet. 一覧にないモデルは断る）
       composeModel <- opt("COMPOSE_MODEL").getOrElse(skakapo.agent.Composer.DefaultModel) match {
         case m if skakapo.shared.Models.all.exists(_._1 == m) => Right(m)
@@ -99,7 +103,8 @@ object Config {
       bindHost = bind,
       outbound = outbound,
       oauthClients = oauthClients,
-      composeModel = composeModel
+      composeModel = composeModel,
+      peers = peers
     )).left.map(new IllegalArgumentException(_))
   )
 }

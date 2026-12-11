@@ -152,6 +152,40 @@ final class ConfigStore(xa: Transactor[IO]) extends TxStore(xa) {
     )
   }
 
+  /**
+   * 構築の道具が渡した sBirds シリーズの相手に合わせる（SBIRDS_SERVICES）. URL・MCP の URL・OAuth・シークレット（暗号化した値）を入れて有効にする.
+   * 名前・説明・決まり・専用アカウントは変えない. 行が無ければ作る（description は既定の説明）. 返すのは行の ID と、送り先（URL・MCP・トークン）のホストが変わったか.
+   */
+  def syncService(key: String,
+                  description: String,
+                  baseUrl: String,
+                  mcpUrl: String,
+                  oauth: OAuthConfig,
+                  secret: String): IO[(UUID, Boolean)] = tx {
+    def host(u: String) =
+      scala.util.Try(java.net.URI.create(u)).toOption.flatMap(x => Option(x.getAuthority)).getOrElse("")
+    sql"select id, base_url, mcp_url, oauth from service where key = $key for update".query[(
+      UUID,
+      String,
+      String,
+      Json
+    )]
+      .option.flatMap {
+        case Some((id, b, m, o)) =>
+          val tokenUrl = o.hcursor.get[String]("tokenUrl").getOrElse("")
+          val moved = List(b -> baseUrl, m -> mcpUrl, tokenUrl -> oauth.tokenUrl).exists((was, now) =>
+            was.nonEmpty && host(was) != host(now)
+          )
+          sql"""update service set kind = ${ServiceKind.Sbirds}, base_url = $baseUrl, mcp_url = $mcpUrl, oauth = ${oauth.asJson},
+                oauth_secret = $secret, enabled = true, updated_at = now() where id = $id""".update.run.as((id, moved))
+        case None =>
+          val id = UUID.randomUUID()
+          sql"""insert into service (id, key, name, kind, base_url, mcp_url, description, oauth, oauth_secret, manual_token, enabled, position)
+                values ($id, $key, $key, ${ServiceKind.Sbirds}, $baseUrl, $mcpUrl, $description, ${oauth.asJson}, $secret, false, true,
+                        coalesce((select max(position) from service), 0) + 1)""".update.run.as((id, false))
+      }
+  }
+
   def deleteService(id: UUID): IO[Boolean] = tx(sql"delete from service where id = $id".update.run.map(_ > 0))
 
   // ---------------------------------------------------------------- サービスのツール（システムとして何ができるかを覚えておく）

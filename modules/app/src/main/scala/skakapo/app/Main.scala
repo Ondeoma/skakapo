@@ -34,7 +34,8 @@ final case class AppConfig(port: Int,
                            outbound: sbirds.net.NetGuard.Policy =
                              sbirds.net.NetGuard.Policy(sbirds.net.NetGuard.Allow.Private),
                            oauthClients: List[sbirds.oauth.OAuthClient] = Nil,
-                           composeModel: String = skakapo.agent.Composer.DefaultModel)
+                           composeModel: String = skakapo.agent.Composer.DefaultModel,
+                           peers: List[skakapo.agent.ServiceSync.Peer] = Nil)
 
 object Main extends IOApp.Simple {
 
@@ -80,6 +81,7 @@ object Main extends IOApp.Simple {
         conns = new Connections(config, connStore, box, outbound, mcp, cfg.api.publicUrl, notice)
         workBase = java.nio.file.Path.of(cfg.workDir).toAbsolutePath.normalize()
         _ <- Resource.eval(config.seedDefaults)
+        _ <- Resource.eval(skakapo.agent.ServiceSync.sync(config, conns, box, cfg.peers))
         _ <- Resource.eval(IO.whenA(
           oidc.isEmpty
         )(Log.println("[skakapo] WARNING: OIDC が未設定です。開発用のログイン（DEV_LOGIN）を使います。本番では使わないでください")))

@@ -177,6 +177,7 @@ docker build -f deploy/docker/app.Dockerfile -t skakapo .
 | `PUBLIC_URL` | 公開 URL（`https://` なら Cookie に Secure が付く。各サービスの OAuth の戻り先は `${PUBLIC_URL}/api/connections/callback`） |
 | `ANTHROPIC_API_KEY` | Claude API のキー（未設定ならエージェントは動かない） |
 | `COMPOSE_MODEL` | 文章の下書きのモデル（既定 `claude-sonnet-5-5`。管理画面のモデルの一覧にあるもの） |
+| `SBIRDS_SERVICES` | sBirds シリーズの相手（JSON の配列 `[{"key":"skea","url":"https://skea.example.com","clientId":"skakapo","clientSecret":"…（16文字以上）","scopes":["read","write"]}]`。秘密を含む）。起動のたびに、管理画面の「サービス」の URL・MCP の URL・OAuth・シークレットを合わせて有効にする（無ければ作る。名前・説明・決まり・専用アカウントは管理者のまま）。送り先のホストが変わったら、利用者の連携を外す。sbirds-deploy が作る。`APP_SECRET` が要る |
 | `OAUTH_CLIENTS` | 文章の下書きを頼めるサービス（JSON の配列。`scopes` は `["compose"]` だけ。下の「兄弟のサービスとの連携」） |
 | `WORKER_SLOTS` | このノードで同時に動かす実行の数（既定 2、0〜64。0 は画面と API だけのノード） |
 | `WORK_DIR` | リポジトリを取り出す作業場所（既定 `work`。7日使っていない会話の作業場所は消す） |
@@ -211,12 +212,16 @@ docker build -f deploy/docker/app.Dockerfile -t skakapo .
 
 登録したら、skakapo の管理画面の「サービス」に、そのサービスの URL・クライアントの ID・シークレットを入れます。
 種類が sBirds シリーズのとき、「以下の URL を推論して入力」を押すと、`/mcp`・`/oauth/authorize`・`/oauth/token` が入ります。
+sbirds-deploy で構築したときは、両側の登録と skakapo のサービスの設定（`SBIRDS_SERVICES`）を道具が作るので、管理者の作業は要りません。
+利用者ごとの連携（OAuth の許可）だけは、利用者が画面で行います。
 
 - **skea**: 不具合の起票とコメントに使います。`scopes` に `write` を入れます（入れないと読み取りだけになり、起票できません）。
 - **skorimako**: 不具合の調査で、エラーのログやトレースを調べます。
 - **skokako**: 社内の決まりや製品の FAQ を探して答えます（`search_qa` の `database` を省くと、利用者が見られる QA データベースをまとめて探します）。
   `scopes` に `write` を入れると、編集者の利用者は QA を作る・直すこともできます。既に動いている環境にも、マイグレーション（V5）でサービスとして足します。
-- **OAuth に対応していないサービス**（skereru・skotare・sruru など）: 利用者が、そのサービスの設定で API トークンを発行して貼り付けます。
+- **stui**: `scopes` に `chat` を入れると、DM・非公開チャンネルの本文と MCP まで使えます（AI エージェントのクライアントにだけ許すスコープ）。
+- **skereru**: `scopes` に `send` を入れると、メールを送れます。**sruru** は `read` だけです。
+- **OAuth に対応していないサービス**（sBirds の外のもの）: 利用者が、そのサービスの設定で API トークンを発行して貼り付けます。
 - **GitHub**: GitHub の OAuth App（Callback URL は `${PUBLIC_URL}/api/connections/callback`）を作り、クライアントの ID とシークレットを入れます。スコープは `repo` です。
 - **エージェント専用アカウント**（skea・stui・skiwi・skereru）: 各サービスの管理画面の「エージェント」で専用アカウントを作り、キーを発行します（スコープは read・write など. 管理の権限は付けられません）。
 

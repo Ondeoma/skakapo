@@ -261,6 +261,7 @@ object ServiceKind {
   def sbirdsScopes(key: String): String = key match {
     case "skereru" => "read write send"
     case "sruru" => "read"
+    case "stui" => "read write chat" // chat: DM・非公開チャンネルの本文と MCP（AI エージェントのクライアントだけ）
     case _ => "read write"
   }
   def label(k: String): String = k match {

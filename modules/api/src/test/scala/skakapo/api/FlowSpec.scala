@@ -20,6 +20,7 @@ import skakapo.shared.*
 
 import doobie.implicits.*
 import doobie.postgres.implicits.*
+import doobie.postgres.circe.jsonb.implicits.*
 import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -1243,6 +1244,93 @@ class FlowSpec extends munit.CatsEffectSuite {
       (rk, rp) = skakapo.auth.ApiKeys.generate()
       _ <- new UserStore(xa).createToken(uid, "参照", rp, sbirds.auth.Crypto.sha256(rk), TokenScope.Read, None)
       _ <- bearer(rk, Method.POST, "/api/compose/draft", Some(req)).map(r => assertEquals(r.status, Status.Forbidden))
+    } yield ()
+  }
+
+  test("SBIRDS_SERVICES: 起動のたびに sBirds の相手の URL・OAuth・シークレットを合わせて有効にし、管理者の説明は残す. 無い相手は作る") {
+    val xa = fixture().xa
+    val config = new ConfigStore(xa)
+    val box = SecretBox("test-app-secret-0123456789")
+    val conns =
+      new Connections(
+        config,
+        new ConnectionStore(xa),
+        Some(box),
+        Client.fromHttpApp(HttpApp.notFound[IO]),
+        new Mcp(
+          Client.fromHttpApp(HttpApp.notFound[IO])
+        ),
+        "https://skakapo.test"
+      )
+    val sec = "s" * 20
+    def peer(k: String, u: String, sc: List[String] = List("read", "write")) =
+      Json.obj(
+        "key" -> k.asJson,
+        "url" -> u.asJson,
+        "clientId" -> "skakapo".asJson,
+        "clientSecret" -> sec.asJson,
+        "scopes" -> sc.asJson
+      )
+    def row(k: String) =
+      sql"select base_url, mcp_url, oauth, oauth_secret, enabled, description, notes from service where key = $k"
+        .query[(String, String, Json, String, Boolean, String, String)].unique.transact(xa)
+    // 誤りは起動の前に断る
+    assert(ServiceSync.parse(Some("{")).isLeft)
+    assert(ServiceSync.parse(Some(Json.arr(peer("skotare", "http://skotare.test")).noSpaces)).isLeft)
+    assert(ServiceSync.parse(Some(Json.arr(
+      peer("skotare", "https://a.test"),
+      peer("skotare", "https://b.test")
+    ).noSpaces)).isLeft)
+    assertEquals(ServiceSync.parse(None), Right(Nil))
+    val peers = ServiceSync.parse(Some(Json.arr(
+      peer("skotare", "https://skotare.test/"),
+      peer("stui", "https://stui.test", List("read", "write", "chat")),
+      peer("sknew", "https://sknew.test")
+    ).noSpaces)).fold(e => fail(e), identity)
+    for {
+      // 管理者が書いた説明・決まりは残す
+      _ <- sql"update service set description = '管理者の説明', notes = '管理者の決まり', enabled = false where key = 'skotare'"
+        .update.run.transact(xa)
+      _ <- ServiceSync.sync(config, conns, Some(box), peers)
+      (b, m, o, s, en, d, n) <- row("skotare")
+      _ =
+        assertEquals((b, m, en, d, n), ("https://skotare.test", "https://skotare.test/mcp", true, "管理者の説明", "管理者の決まり"))
+      _ = assertEquals(
+        o.as[OAuthConfig].toOption,
+        Some(OAuthConfig(
+          "https://skotare.test/oauth/authorize",
+          "https://skotare.test/oauth/token",
+          "skakapo",
+          "read write"
+        ))
+      )
+      _ = assertEquals(box.decrypt(s), Some(sec))
+      (_, _, so, _, _, _, _) <- row("stui")
+      _ = assertEquals(so.hcursor.get[String]("scopes").toOption, Some("read write chat"))
+      // 既定に無い相手は作る（spiwakawaka は既定に入っている）
+      (nb, _, _, _, nen, _, _) <- row("sknew")
+      _ = assertEquals((nb, nen), ("https://sknew.test", true))
+      spi <- sql"select count(*) from service where key = 'spiwakawaka'".query[Long].unique.transact(xa)
+      _ = assertEquals(spi, 1L)
+      // 同じ送り先なら「変わった」にしない. ホストが変われば変わった（利用者の連携を外す）
+      same <- config.syncService(
+        "skotare",
+        "",
+        "https://skotare.test",
+        "https://skotare.test/mcp",
+        OAuthConfig("https://skotare.test/oauth/authorize", "https://skotare.test/oauth/token", "skakapo", "read"),
+        "x"
+      )
+      _ = assert(!same._2)
+      moved <- config.syncService(
+        "skotare",
+        "",
+        "https://status.test",
+        "https://status.test/mcp",
+        OAuthConfig("https://status.test/oauth/authorize", "https://status.test/oauth/token", "skakapo", "read"),
+        "x"
+      )
+      _ = assert(moved._2)
     } yield ()
   }
 }

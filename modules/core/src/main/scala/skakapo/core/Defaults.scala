@@ -26,6 +26,7 @@ object Defaults {
       "QA データベース（社内の決まり・製品の FAQ・チェックシートへの回答集）。質問に答えるときは、まず search_qa で探す（database を省くと見られるデータベースをまとめて探す）。答えを伝えるときは QA の URL を添える。"
     ),
     ServiceSeed("sruru", "sruru", ServiceKind.Sbirds, "ID 管理（ユーザー・グループ・OIDC/SAML のアプリ）。"),
+    ServiceSeed("spiwakawaka", "spiwakawaka", ServiceKind.Sbirds, "Git のホスティング（リポジトリ・ブランチ・プルリクエスト）。"),
     ServiceSeed("github", "GitHub", ServiceKind.Github, "Git のリポジトリ（コードの取り出し・push・プルリクエスト）。", mcp = false)
   )
 
