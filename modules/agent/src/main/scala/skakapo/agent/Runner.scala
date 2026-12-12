@@ -165,6 +165,8 @@ final class Runner(sessions: SessionStore,
           case None => IO.pure((RunStatus.Failed, Some("利用者が見つかりません")))
           // 管理者が止めた利用者の実行は動かさない（止めたときに待っていた実行・ノードが引き継いだ実行も）
           case Some(u) if u.disabled => fail(s, "この利用者は管理者に止められているため、作業できません。")
+          // IdP（sruru）で使えなくなった利用者の実行も動かさない（止めたときに動いていた実行には取り消しを頼んである）
+          case Some(u) if u.idpRevoked => fail(s, "この利用者は IdP で使えなくなっているため、作業できません。")
           case Some(u) => Telemetry.withUser(
               u.id.toString,
               u.name

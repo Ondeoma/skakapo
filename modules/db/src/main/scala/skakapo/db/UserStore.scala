@@ -23,7 +23,12 @@ final case class User(id: UUID,
                       isAdmin: Boolean,
                       showDetails: Boolean = false,
                       idpGroups: List[String] = Nil,
-                      groupId: Option[UUID] = None) {
+                      groupId: Option[UUID] = None,
+                      idpRevoked: Boolean = false) {
+
+  /** 使える利用者か（管理者が止めていない. IdP（sruru）で止めていない）. */
+  def usable: Boolean = !disabled && !idpRevoked
+
   def me: MeDto = MeDto(id, name, email, avatarUrl, timezone, avatarUploaded, isAdmin, showDetails)
   def brief: UserBrief = me.brief
 }
@@ -39,8 +44,11 @@ object UserCols {
   /** User を読む列（a はテーブルの別名）. */
   def cols(a: String): Fragment =
     Fragment.const(s"$a.id, $a.sub, $a.name, $a.email,") ++ avatar(a) ++ Fragment.const(
-      s", $a.timezone, $a.disabled, $a.avatar_version is not null, $a.is_admin, $a.show_details, $a.idp_groups, $a.group_id"
+      s", $a.timezone, $a.disabled, $a.avatar_version is not null, $a.is_admin, $a.show_details, $a.idp_groups, $a.group_id, $a.idp_revoked_at is not null"
     )
+
+  /** 使える利用者（管理者が止めていない. IdP で止めていない）の条件（a はテーブルの別名）. */
+  def usable(a: String): Fragment = Fragment.const(s"(not $a.disabled and $a.idp_revoked_at is null)")
 }
 
 /** ユーザー・セッション・ログイン途中の状態. */
@@ -48,7 +56,10 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   private val cols = UserCols.cols("app_user")
 
-  /** ログインしたとき: 作るか、名前・メール・画像・管理者か・IdP のグループを合わせる. */
+  /**
+   * ログインしたとき: 作るか、名前・メール・画像・管理者か・IdP のグループを合わせる.
+   * IdP で止めた印は外す（IdP がログインを許した＝使ってよいと判断したため. 管理者の disabled は変えない）.
+   */
   def upsert(sub: String,
              name: String,
              email: Option[String],
@@ -58,7 +69,8 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
     (fr"""insert into app_user (id, sub, name, email, avatar_url, is_admin, idp_groups, last_login_at)
           values (${UUID.randomUUID()}, $sub, $name, $email, $avatar, $admin, $groups, now())
           on conflict (sub) do update set name = excluded.name, email = excluded.email,
-            avatar_url = excluded.avatar_url, is_admin = excluded.is_admin, idp_groups = excluded.idp_groups, last_login_at = now()
+            avatar_url = excluded.avatar_url, is_admin = excluded.is_admin, idp_groups = excluded.idp_groups, last_login_at = now(),
+            idp_revoked_at = null, idp_revoked_reason = null
           returning""" ++ cols).query[User].unique
   )
 
@@ -82,16 +94,40 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
           sql"update api_token set revoked_at = now() where user_id = $id and revoked_at is null",
           sql"delete from connection where user_id = $id",
           sql"delete from oauth_state where user_id = $id",
-          sql"""update run set status = 'cancelled', finished_at = now()
-                where status = 'queued' and session_id in (select id from agent_session where user_id = $id)""",
-          sql"""update run set cancel_requested = true
-                where status = 'running' and session_id in (select id from agent_session where user_id = $id)""",
-          sql"update agent_session set status = 'idle' where user_id = $id and status = 'queued'",
           sql"""update tool_approval set decision = 'rejected', decided_by = $by, decided_at = now()
                 where decision = 'pending' and session_id in (select id from agent_session where user_id = $id)"""
-        ).traverse_(_.update.run).as(true)
+        ).traverse_(_.update.run) *> stopRuns(id).as(true)
     }
   )
+
+  /** その人の待っている実行を取り消し、動いている実行に取り消しを頼む（管理者が止めたとき・IdP で止めたとき）. */
+  private def stopRuns(id: UUID): ConnectionIO[Unit] =
+    List(
+      sql"""update run set status = 'cancelled', finished_at = now()
+            where status = 'queued' and session_id in (select id from agent_session where user_id = $id)""",
+      sql"""update run set cancel_requested = true
+            where status = 'running' and session_id in (select id from agent_session where user_id = $id)""",
+      sql"update agent_session set status = 'idle' where user_id = $id and status = 'queued'"
+    ).traverse_(_.update.run)
+
+  // ---------------------------------------------------------------- IdP（sruru）で止める・戻す
+
+  /** IdP で止める・戻す SQL（sbirds-lib の IdpRevokeSql）. */
+  private val idp = IdpRevokeSql()
+
+  /**
+   * IdP で止める: 印を付け（付いていれば時刻はそのまま）、画面のセッションを消し、待っている実行を取り消し、動いている実行に取り消しを頼む.
+   * API トークン（連携で発行した下書き用のものも）・各サービスとの連携（保存したトークン）・承認待ちのツールは消さない
+   * （使うたびに印を見て断る. IdP で戻せば、そのまま使える）. 知らない sub は何もしない.
+   */
+  def idpRevoke(sub: String, reason: String): IO[Unit] =
+    tx(idp.revoke(sub, reason).flatMap(_.traverse_(r => stopRuns(r.id))))
+
+  /** IdP で戻す: IdP で止めた印だけを外す（管理者が付けた disabled は変えない）. */
+  def idpRestore(sub: String): IO[Unit] = tx(idp.restore(sub)).void
+
+  /** IdP と照らし合わせる利用者の sub（開発用のログインは除く. 止めた人も含める）. */
+  def oidcSubs: IO[List[String]] = tx(idp.subs())
 
   /** 管理者がその人に種類を付ける（None なら外す）. */
   def assignGroup(id: UUID, groupId: Option[UUID]): IO[Boolean] =
@@ -135,10 +171,11 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
     sql"insert into session (token_hash, user_id, id_token, expires_at) values ($hash, $userId, $idToken, $expires)".update.run.void
   )
 
+  /** 有効なセッションの持ち主（管理者が止めた・IdP で止めた人は None）. */
   def findSession(hash: Array[Byte], now: Instant): IO[Option[User]] = tx(
     sql"select user_id from session where token_hash = $hash and expires_at > $now".query[UUID].option.flatMap {
       case None => none[User].pure[ConnectionIO]
-      case Some(uid) => findC(uid).map(_.filterNot(_.disabled))
+      case Some(uid) => findC(uid).map(_.filter(_.usable))
     }
   )
 
@@ -192,6 +229,7 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
   /**
    * 有効なトークンの持ち主とスコープ. 最後に使った日時は1分に1回だけ書く.
    * 持ち主が30日ログインしていなければ使えない（IdP のグループから外れた人が、トークンで使い続けないように）.
+   * 持ち主を管理者が止めた・IdP で止めたときも使えない（トークンは消さないので、IdP で戻せばそのまま使える）.
    */
   def findToken(hash: Array[Byte], now: Instant): IO[Option[(User, UUID, String)]] = tx(
     sql"""select id, user_id, scope from api_token
@@ -203,7 +241,7 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
             sql"select coalesce(last_login_at > now() - interval '30 days', false) from app_user where id = $uid".query[
               Boolean
             ].option.flatMap {
-              case Some(true) => findC(uid).map(_.filterNot(_.disabled).map(u => (u, id, scope)))
+              case Some(true) => findC(uid).map(_.filter(_.usable).map(u => (u, id, scope)))
               case _ => none[(User, UUID, String)].pure[ConnectionIO]
             }
       }

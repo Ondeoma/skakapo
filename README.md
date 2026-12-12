@@ -183,7 +183,7 @@ docker build -f deploy/docker/app.Dockerfile -t skakapo .
 | `WORK_DIR` | リポジトリを取り出す作業場所（既定 `work`。7日使っていない会話の作業場所は消す） |
 | `MIRROR_MAX_GB` | リポジトリの控え（ミラー。`WORK_DIR/mirrors`）の合計の上限（GB。既定 20、0〜10000）。超えたら古く使われたものから消す。0 なら控えを持たず、毎回浅く取り出す。控えは作業場所と同じファイルシステムに置く（ハードリンクで取り出すため） |
 | `OUTBOUND_ALLOW_HOSTS` | 管理画面に入れた送り先（MCP・OAuth のトークン・Git のホスト・クラウド）へ送るとき、loopback・リンクローカルでも許す宛先（ホスト名・IP・CIDR のカンマ区切り）。社内のアドレスは既定で許す。開発用のログインのときは確かめない |
-| `OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | OIDC。IdP には Redirect URI `${PUBLIC_URL}/auth/callback`、ログアウト後の戻り先 `${PUBLIC_URL}/` を登録する |
+| `OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | OIDC。IdP には Redirect URI `${PUBLIC_URL}/auth/callback`、ログアウト後の戻り先 `${PUBLIC_URL}/` を登録する。sruru では、アプリの設定に `user_update_uri = ${PUBLIC_URL}/auth/user-events` も登録する（sruru で使えなくなった人を skakapo でも止める: 画面のセッションを消し、API トークン・連携で出した下書き用のトークン・MCP を断り、待っている実行を取り消し、動いている実行を止める。sruru で戻すと自動で戻る。1 日 1 回の照らし合わせもある） |
 | `OIDC_SCOPES` | 要求するスコープ（既定 `openid profile email`） |
 | `OIDC_GROUPS_CLAIM` / `OIDC_ALLOWED_GROUPS` | 所属グループのクレーム名（既定 `groups`）と、ログインを許すグループ（カンマ区切り。OIDC を使うときは必須） |
 | `OIDC_ALLOW_ANY_USER` | `true` なら `OIDC_ALLOWED_GROUPS` なしで IdP のだれでもログインできる（エージェントの費用と各サービスへの操作を使えるので、IdP を自分の組織に限るときだけ） |

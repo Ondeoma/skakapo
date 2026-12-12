@@ -488,13 +488,17 @@ object UserGroups {
       .orElse(groups.find(_.isDefault))
 }
 
-/** 管理画面の利用者の一覧（種類の付け方）. assigned は管理者が付けた種類、effective は実際に使う種類. */
+/**
+ * 管理画面の利用者の一覧（種類の付け方）. assigned は管理者が付けた種類、effective は実際に使う種類.
+ * idpRevoked は IdP（sruru）で使えなくなったため止めている（IdP で戻すと自動で戻る. 管理者の disabled とは別）.
+ */
 final case class AdminUserDto(user: UserBrief,
                               isAdmin: Boolean,
                               idpGroups: List[String],
                               assigned: Option[UUID],
                               effective: Option[String],
-                              disabled: Boolean = false)
+                              disabled: Boolean = false,
+                              idpRevoked: Boolean = false)
   derives Encoder.AsObject, ConfiguredDecoder
 
 /** 利用者を止める（true）・戻す（false）. 止めると、セッション・API トークン・連携・待っている実行を消す. */

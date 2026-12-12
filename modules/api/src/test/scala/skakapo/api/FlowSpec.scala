@@ -1333,4 +1333,147 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ = assert(moved._2)
     } yield ()
   }
+
+  // ---------------------------------------------------------------- IdP（sruru）で使えなくなった利用者を止める
+
+  /** トークン（Bearer）での要求の応答の状態. */
+  private def bearer(t: String, m: Method, path: String, body: Option[Json] = None): IO[Status] = {
+    val r =
+      Request[IO](m, Uri.unsafeFromString(path)).putHeaders(Authorization(Credentials.Token(AuthScheme.Bearer, t)))
+    fixture().app.run(body.fold(r)(r.withEntity(_))).map(_.status)
+  }
+
+  private val toolsList = Json.obj("jsonrpc" -> "2.0".asJson, "id" -> 1.asJson, "method" -> "tools/list".asJson)
+
+  /** IdP（OIDC）でログインした人（dev: でない sub）と、その人の画面のセッション・API トークン・連携で発行した下書き用のトークン. */
+  private def oidcPerson(name: String): IO[(User, String, String, String)] = {
+    val xa = fixture().xa
+    val users = new UserStore(xa)
+    for {
+      u <- users.upsert(s"oidc-${UUID.randomUUID()}", name, Some(s"${UUID.randomUUID()}@example.com"), None, false)
+      c <- new SessionAuth(users, apiCfg).issue(u, Some("id-token"))
+      (tok, prefix) = skakapo.auth.ApiKeys.generate()
+      _ <- users.createToken(u.id, "自動化", prefix, sbirds.auth.Crypto.sha256(tok), TokenScope.Write, None)
+      (compose, cprefix) = skakapo.auth.ApiKeys.generate()
+      _ <- new OAuthStore(xa).replaceToken(
+        u.id,
+        "skereru",
+        "skereru 連携",
+        cprefix,
+        sbirds.auth.Crypto.sha256(compose),
+        TokenScope.Compose
+      )
+    } yield (u, c.content, tok, compose)
+  }
+
+  /** 画面のセッション・API トークン・MCP・下書き用のトークンが、それぞれ断られるか（401 か）. */
+  private def refused(cookie: String, tok: String, compose: String): IO[List[Boolean]] =
+    List(
+      call(cookie, Method.GET, "/api/me").map(_.status),
+      bearer(tok, Method.GET, "/api/me"),
+      bearer(tok, Method.POST, "/mcp", Some(toolsList)),
+      bearer(compose, Method.POST, "/api/compose/draft", Some(Json.obj()))
+    ).sequence.map(_.map(_ == Status.Unauthorized))
+
+  test("IdP で止める: セッションを消し、API トークン・MCP・下書き用のトークンを断り、実行を止める. 戻すとトークンはそのまま使える") {
+    val xa = fixture().xa
+    val users = new UserStore(xa)
+    val h = new IdpUserEvents(users)
+    for {
+      p <- oidcPerson("IdP で外す人")
+      (u, cookie, tok, compose) = p
+      _ <- refused(cookie, tok, compose).map(assertEquals(_, List(false, false, false, false)))
+      // 動いている実行（ほかのノードが借りている）
+      sid = UUID.randomUUID()
+      _ <-
+        sql"insert into agent_session (id, user_id, title, request_type, status) values ($sid, ${u.id}, 'x', 'bug', 'running')"
+          .update.run.transact(xa)
+      running = UUID.randomUUID()
+      _ <-
+        sql"insert into run (id, session_id, status, node, lease_until) values ($running, $sid, 'running', 'node-z', now() + interval '1 hour')"
+          .update.run.transact(xa)
+      _ <- h.revoked(u.sub, "access_removed")
+      _ <- h.revoked(u.sub, "disabled") // 何度呼ばれても同じ（最初の時刻を残す）
+      row <- sql"select idp_revoked_at is not null, idp_revoked_reason, disabled from app_user where id = ${u.id}"
+        .query[(Boolean, Option[String], Boolean)].unique.transact(xa)
+      _ = assertEquals(row, (true, Some("disabled"), false))
+      n <- sql"select count(*) from session where user_id = ${u.id}".query[Int].unique.transact(xa)
+      _ = assertEquals(n, 0, "画面のセッションは消える")
+      _ <- refused(cookie, tok, compose).map(assertEquals(_, List(true, true, true, true)))
+      live <- sql"select count(*) from api_token where user_id = ${u.id} and revoked_at is null".query[Int].unique
+        .transact(xa)
+      _ = assertEquals(live, 2, "トークンは消さない")
+      cancel <- sql"select cancel_requested from run where id = $running".query[Boolean].unique.transact(xa)
+      _ = assert(cancel, "動いている実行に取り消しを頼む")
+      // ノードが引き継いだ・あとから入った実行も、エージェントは動かさない
+      _ <- sql"update run set status = 'cancelled', finished_at = now() where id = $running".update.run.transact(xa)
+      queued = UUID.randomUUID()
+      _ <- sql"insert into run (id, session_id) values ($queued, $sid)".update.run.transact(xa)
+      done <-
+      (IO.sleep(500.millis) *>
+        sql"select status, error from run where id = $queued"
+          .query[(String, Option[String])].unique.transact(xa)).iterateUntil(_._1 != "queued").timeout(30.seconds)
+      _ = assert(done._1 == "failed" && done._2.exists(_.contains("IdP")), done)
+      // 照らし合わせる sub に入る（開発用のログインの sub は入らない）
+      subs <- users.oidcSubs
+      _ = assert(subs.contains(u.sub) && !subs.exists(_.startsWith("dev:")), subs)
+      // 管理画面の一覧で分かる
+      admin <- login("管理者", admin = true)
+      us <- json(admin, Method.GET, "/api/admin/users").map(_.as[List[AdminUserDto]].toOption.get)
+      _ = assertEquals(us.find(_.user.id == u.id).map(x => (x.disabled, x.idpRevoked)), Some((false, true)))
+      // 戻す: トークンは消していないので、そのまま使える（消したセッションは戻らない）
+      _ <- h.restored(u.sub) *> h.restored(u.sub)
+      _ <- refused(cookie, tok, compose).map(assertEquals(_, List(true, false, false, false)))
+      // 知らない sub は何もしない
+      _ <- h.revoked(s"nobody-${UUID.randomUUID()}", "deleted") *> h.restored(s"nobody-${UUID.randomUUID()}")
+    } yield ()
+  }
+
+  test("IdP で止めた人も、ログインし直すと戻る. 管理者が止めた人は IdP で戻しても止めたまま") {
+    val xa = fixture().xa
+    val users = new UserStore(xa)
+    val h = new IdpUserEvents(users)
+    for {
+      // OIDC のログイン（作るか合わせる）で印が外れる
+      p <- oidcPerson("戻る人")
+      (u, _, tok, _) = p
+      _ <- h.revoked(u.sub, "consent_revoked")
+      _ <- bearer(tok, Method.GET, "/api/me").map(assertEquals(_, Status.Unauthorized))
+      _ <- users.upsert(u.sub, u.name, u.email, None, false)
+      _ <- bearer(tok, Method.GET, "/api/me").map(assertEquals(_, Status.Ok))
+      // 開発用のログインの画面からも同じ
+      d <- login("IdP 戻る開発者", admin = false)
+      _ <- h.revoked("dev:IdP 戻る開発者", "disabled")
+      _ <- call(d, Method.GET, "/api/me").map(r => assertEquals(r.status, Status.Unauthorized))
+      d2 <- login("IdP 戻る開発者", admin = false)
+      _ <- call(d2, Method.GET, "/api/me").map(r => assertEquals(r.status, Status.Ok))
+      // 管理者の disabled は IdP で戻しても外れない
+      q <- oidcPerson("管理者が止めた人")
+      (v, _, vtok, _) = q
+      _ <- sql"update app_user set disabled = true where id = ${v.id}".update.run.transact(xa)
+      _ <- h.revoked(v.sub, "disabled") *> h.restored(v.sub)
+      x <- users.find(v.id)
+      _ = assertEquals(x.map(y => (y.disabled, y.idpRevoked)), Some((true, false)))
+      _ <- bearer(vtok, Method.GET, "/api/me").map(assertEquals(_, Status.Unauthorized))
+    } yield ()
+  }
+
+  test("/auth/user-events: 署名の合う知らせで止め・戻す. 偽の JWT は 401") {
+    val h = new IdpUserEvents(new UserStore(fixture().xa))
+    for {
+      oidc <- sbirds.devidp.FakeIdp.oidc
+      app = sbirds.http.UserEventRoutes(oidc, h).orNotFound
+      p <- oidcPerson("知らせで止める人")
+      (u, _, tok, _) = p
+      fake <- app.run(sbirds.devidp.FakeIdp.post(sbirds.devidp.FakeIdp.revoked(u.sub, forged = true)))
+      _ = assertEquals(fake.status, Status.Unauthorized)
+      _ <- bearer(tok, Method.GET, "/api/me").map(assertEquals(_, Status.Ok))
+      ok <- app.run(sbirds.devidp.FakeIdp.post(sbirds.devidp.FakeIdp.revoked(u.sub, "deleted")))
+      _ = assertEquals(ok.status, Status.NoContent)
+      _ <- bearer(tok, Method.GET, "/api/me").map(assertEquals(_, Status.Unauthorized))
+      back <- app.run(sbirds.devidp.FakeIdp.post(sbirds.devidp.FakeIdp.updated(u.sub)))
+      _ = assertEquals(back.status, Status.NoContent)
+      _ <- bearer(tok, Method.GET, "/api/me").map(assertEquals(_, Status.Ok))
+    } yield ()
+  }
 }

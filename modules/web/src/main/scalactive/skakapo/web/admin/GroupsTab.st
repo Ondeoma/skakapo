@@ -83,7 +83,7 @@ def edits(s: State) = s.edit.mapC(_.toList)
         <thead><tr><th>名前</th><th>IdP のグループ</th><th>種類（付ける）</th><th>実際の種類</th><th></th></tr></thead>
         <tbody>
           <tr v-for="u in s.users">
-            <td><b>{{ u.user.name }}</b> <span class="small muted">{{ u.user.email.getOrElse("") }}</span> <span v-if="u.disabled" class="st st-failed">止めています</span></td>
+            <td><b>{{ u.user.name }}</b> <span class="small muted">{{ u.user.email.getOrElse("") }}</span> <span v-if="u.disabled" class="st st-failed">止めています</span><span v-if="u.idpRevoked" class="small muted" title="IdP（sruru）で使えなくなったため止めています。IdP で戻すと自動で戻ります">（IdP で停止中）</span></td>
             <td class="small">{{ u.idpGroups.mkString("・") }}</td>
             <td>
               <select :value="assignedValue(u)" @change="assign(s, u, Dom.value(event))">

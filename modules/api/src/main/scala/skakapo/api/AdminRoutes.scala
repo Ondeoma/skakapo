@@ -138,7 +138,8 @@ final class AdminRoutes(config: ConfigStore,
             u.idpGroups,
             u.groupId,
             UserGroups.resolve(u.groupId, u.idpGroups, gs).map(_.label),
-            u.disabled
+            u.disabled,
+            u.idpRevoked
           )
         ))
       )

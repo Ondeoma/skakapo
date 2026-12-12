@@ -54,7 +54,7 @@ final class CreditStore(xa: Transactor[IO]) extends TxStore(xa) {
          left join (select c.user_id, sum(c.cost_usd) as used, count(distinct c.run_id) as runs from credit_usage c
                     where""" ++ thisMonth ++ fr"""group by c.user_id) m on m.user_id = u.id
          left join user_budget b on b.user_id = u.id
-         where not u.disabled
+         where""" ++ UserCols.usable("u") ++ fr"""
          order by coalesce(m.used, 0) desc, u.name limit 1000""")
       .query[(User, Double, Int, Boolean, Option[Double])].to[List]
       .map(_.map((u, used, runs, has, cap) => (u, used, runs, Option.when(has)(cap))))

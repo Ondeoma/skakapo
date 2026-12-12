@@ -16,7 +16,7 @@ import skakapo.db.*
 import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Log, Metrics, RumRoutes, Telemetry}
 import sbirds.push.{PushService, PushStore}
 import skakapo.core.ErrorCode
-import sbirds.http.{Errors, Health, SecurityHeaders, Spa}
+import sbirds.http.{Errors, Health, SecurityHeaders, Spa, UserEventRoutes, UserReconciler}
 
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
@@ -135,7 +135,11 @@ object Main extends IOApp.Simple {
           clouds,
           mirrors
         )
-        _ <- purgeLoop(users, connStore, store, workBase, mirrors, new JobLock(xa, cfg.node)).background
+        lock = new JobLock(xa, cfg.node)
+        _ <- purgeLoop(users, connStore, store, workBase, mirrors, lock).background
+        // IdP（sruru）で使えなくなった利用者を止める（知らせの受け口と、1 日 1 回の照らし合わせ. OIDC を使うときだけ）
+        idpEvents = new IdpUserEvents(users)
+        _ <- UserReconciler.optional(oidc, http, lock, idpEvents)(users.oidcSubs).background
         // 起動の 2 分後と、そのあと 1 日ごとに、共有アカウントのあるリポジトリの控えを温める
         _ <- mirrors.traverse_(_ =>
           Periodic.run(2.minutes, 24.hours, ErrorCode.MirrorWarmFailed)(runner.warmMirrors).background.void
@@ -163,7 +167,9 @@ object Main extends IOApp.Simple {
             creditStore,
             cfg.api.devLogin
           ).routes
-        all = ApiRoutes(oidc, users, sess, cfg.api, routes, Some(pushStore -> push)) <+>
+        // 知らせの受け口は Cookie を使わず署名付きの JWT で確かめるので、ログイン・CSRF の確認より前につなぐ
+        all = UserEventRoutes.optional(oidc, idpEvents) <+>
+          ApiRoutes(oidc, users, sess, cfg.api, routes, Some(pushStore -> push)) <+>
           Health.routes(Database.ping(xa), "ok", e => Log.report(ErrorCode.HealthCheckFailed, "", e)) <+>
           RumRoutes.routes <+> web.getOrElse(HttpRoutes.empty[IO])
         // セキュリティのヘッダーは、見つからない 404・内部エラーの 500 にも付ける
@@ -190,7 +196,10 @@ object Main extends IOApp.Simple {
   private def gauges(xa: doobie.Transactor[IO]): Resource[IO, Unit] = {
     def q(sqlText: doobie.Fragment): IO[Long] = sqlText.query[Long].unique.transact(xa)
     List(
-      Metrics.gauge("skakapo.users.total", "有効なユーザーの数")(q(sql"select count(*) from app_user where not disabled")),
+      Metrics.gauge(
+        "skakapo.users.total",
+        "有効なユーザーの数"
+      )(q(sql"select count(*) from app_user where not disabled and idp_revoked_at is null")),
       Metrics.gauge(
         "skakapo.users.active_24h",
         "24時間以内にログインしたユーザーの数"
