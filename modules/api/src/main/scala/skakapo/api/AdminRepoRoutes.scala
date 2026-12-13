@@ -6,7 +6,7 @@ import io.circe.Json
 import io.circe.syntax.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
-import skakapo.auth.SecretBox
+import skakapo.auth.{SecretBox, SecretContext}
 import skakapo.core.ErrorCode
 import skakapo.db.*
 import skakapo.shared.*
@@ -68,6 +68,8 @@ final class AdminRepoRoutes(config: ConfigStore,
   private def saveAccount(id: Option[UUID], r: GitAccountReq): IO[Response[IO]] =
     valid(checkAccount(r, id.isEmpty)) { x =>
       val newSecret = x.token.map(_.trim).filter(_.nonEmpty)
+      // 新しく作るときの ID（暗号化の文脈に使う）
+      val rowId = id.getOrElse(UUID.randomUUID())
       val probe = GitAccountDto(
         id.getOrElse(ProbeId),
         x.name,
@@ -100,11 +102,12 @@ final class AdminRepoRoutes(config: ConfigStore,
               probeAndSave(
                 id,
                 newSecret,
-                IO.pure(before.flatMap((_, enc) => box.flatMap(_.decrypt(enc)))),
+                SecretContext.gitAccount(rowId),
+                IO.pure(before.flatMap((_, enc) => box.flatMap(_.decrypt(enc, SecretContext.gitAccount(rowId))))),
                 s =>
                   if x.authKind == GitAuthKind.Token then IO.pure(Right(""))
                   else hosts.apps.probe(probe, s, skakapo.agent.GitHosts.apiFor(x.provider, x.apiUrl, "")),
-                (enc, _) => config.saveGitAccount(id, x, enc).flatTap(_.traverse_(a => hosts.apps.forget(a.id)))
+                (enc, _) => config.saveGitAccount(id, x, enc, rowId).flatTap(_.traverse_(a => hosts.apps.forget(a.id)))
               )
             }
           }

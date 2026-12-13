@@ -64,7 +64,7 @@ object ServiceSync {
               p.url,
               s"${p.url}/mcp",
               oauth,
-              b.encrypt(p.clientSecret)
+              id => b.encrypt(p.clientSecret, skakapo.auth.SecretContext.serviceOauth(id))
             )
               .flatMap { (id, moved) =>
                 IO.whenA(moved)(conns.disconnectAll(id) *> Log.println(

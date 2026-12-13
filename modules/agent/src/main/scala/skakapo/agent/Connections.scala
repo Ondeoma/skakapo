@@ -7,7 +7,7 @@ import org.http4s.*
 import org.http4s.client.Client
 import org.http4s.headers.Authorization
 import sbirds.auth.Crypto
-import skakapo.auth.SecretBox
+import skakapo.auth.{SecretBox, SecretContext as Ctx}
 import sbirds.observe.Log
 import skakapo.core.ErrorCode
 import skakapo.db.*
@@ -47,36 +47,39 @@ final class Connections(config: ConfigStore,
 
   /** エージェント専用アカウントのトークン（復号したもの. 有効なサービスだけ）. */
   def agentTokens: IO[Map[UUID, String]] =
-    config.agentTokens.map(_.flatMap((id, enc) => box.flatMap(_.decrypt(enc)).map(id -> _)))
+    config.agentTokens.map(_.flatMap((id, enc) => box.flatMap(_.decrypt(enc, Ctx.serviceAgent(id))).map(id -> _)))
 
   /** ツールの一覧を覚えておくときの、エージェント専用アカウントの鍵（利用者の ID の代わり）. */
   val AgentKey: UUID = NilId.value
 
   private def tokenOf(c: Connection): IO[Option[String]] =
-    if c.expiresAt.forall(_.isAfter(Instant.now().plusSeconds(60))) then IO.pure(box.flatMap(_.decrypt(c.token)))
+    if c.expiresAt.forall(_.isAfter(Instant.now().plusSeconds(60))) then
+      IO.pure(box.flatMap(_.decrypt(c.token, Ctx.connectionToken(c.userId, c.serviceId))))
     else refresh(c)
 
-  private def refresh(c: Connection): IO[Option[String]] =
-    (box, box.flatMap(b => Option(c.refresh).filter(_.nonEmpty).flatMap(b.decrypt))) match {
+  private def refresh(c: Connection): IO[Option[String]] = {
+    val tokenCtx = Ctx.connectionToken(c.userId, c.serviceId)
+    val refreshCtx = Ctx.connectionRefresh(c.userId, c.serviceId)
+    (box, box.flatMap(b => Option(c.refresh).filter(_.nonEmpty).flatMap(b.decrypt(_, refreshCtx)))) match {
       case (Some(b), Some(rt)) =>
         (config.service(c.serviceId), config.serviceSecret(c.serviceId)).flatMapN {
           case (Some(s), enc) if s.enabled && s.oauth.usable =>
             tokenRequest(
               s,
-              enc.flatMap(b.decrypt).getOrElse(""),
+              enc.flatMap(b.decrypt(_, Ctx.serviceOauth(c.serviceId))).getOrElse(""),
               List("grant_type" -> "refresh_token", "refresh_token" -> rt)
             ).flatMap {
               // 同じ refresh token で別の実行（別のノード）が先に更新していれば、そのトークンを使う
               case Left(e) => store.find(c.userId, c.serviceId).flatMap {
                   case Some(n) if n.token != c.token && n.expiresAt.forall(_.isAfter(Instant.now().plusSeconds(60))) =>
-                    IO.pure(b.decrypt(n.token))
+                    IO.pure(b.decrypt(n.token, tokenCtx))
                   case _ => Log.report(ErrorCode.TokenRefreshFailed, s"${s.key}: $e").as(None)
                 }
               case Right((access, newRefresh, scope, expires)) =>
                 // refresh token が返らなければ、前のものを使い続ける
                 store.save(c.copy(
-                  token = b.encrypt(access),
-                  refresh = newRefresh.fold(c.refresh)(b.encrypt),
+                  token = b.encrypt(access, tokenCtx),
+                  refresh = newRefresh.fold(c.refresh)(b.encrypt(_, refreshCtx)),
                   scope = if scope.nonEmpty then scope else c.scope,
                   expiresAt = expires
                 )).as(Some(access))
@@ -85,6 +88,7 @@ final class Connections(config: ConfigStore,
         }
       case _ => IO.pure(None)
     }
+  }
 
   // ---------------------------------------------------------------- OAuth
 
@@ -123,7 +127,7 @@ final class Connections(config: ConfigStore,
             needBox match {
               case Left(e) => IO.pure(Left(e))
               case Right(b) =>
-                val secret = enc.flatMap(b.decrypt).getOrElse("")
+                val secret = enc.flatMap(b.decrypt(_, Ctx.serviceOauth(s.id))).getOrElse("")
                 tokenRequest(
                   s,
                   secret,
@@ -139,8 +143,8 @@ final class Connections(config: ConfigStore,
                     store.save(Connection(
                       userId,
                       s.id,
-                      b.encrypt(access),
-                      refresh.fold("")(b.encrypt),
+                      b.encrypt(access, Ctx.connectionToken(userId, s.id)),
+                      refresh.fold("")(b.encrypt(_, Ctx.connectionRefresh(userId, s.id))),
                       scope,
                       "oauth",
                       expires,
@@ -185,7 +189,16 @@ final class Connections(config: ConfigStore,
             s"トークンで ${s.name} に接続できませんでした: ${mcpErr(e)}"
           ).void)
           check.flatMap(_.traverse(_ =>
-            store.save(Connection(userId, s.id, b.encrypt(t), "", "", "manual", None, Instant.now()))
+            store.save(Connection(
+              userId,
+              s.id,
+              b.encrypt(t, Ctx.connectionToken(userId, s.id)),
+              "",
+              "",
+              "manual",
+              None,
+              Instant.now()
+            ))
           ))
       }
   }

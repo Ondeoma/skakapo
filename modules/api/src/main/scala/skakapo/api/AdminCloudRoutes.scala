@@ -6,7 +6,7 @@ import io.circe.Json
 import io.circe.syntax.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
-import skakapo.auth.SecretBox
+import skakapo.auth.{SecretBox, SecretContext}
 import skakapo.core.ErrorCode
 import skakapo.db.*
 import skakapo.shared.*
@@ -50,6 +50,8 @@ final class AdminCloudRoutes(config: ConfigStore,
    */
   private def saveCloud(id: Option[UUID], r: CloudCredentialReq): IO[Response[IO]] =
     valid(checkCloud(r, id.isEmpty)) { x =>
+      // 新しく作るときの ID（暗号化の文脈に使う）
+      val rowId = id.getOrElse(UUID.randomUUID())
       val probe = CloudCredentialDto(
         id.getOrElse(ProbeId),
         x.name,
@@ -64,14 +66,17 @@ final class AdminCloudRoutes(config: ConfigStore,
       probeAndSave(
         id,
         x.secrets.map(_.asJson.noSpaces),
-        id.flatTraverse(i => config.cloudSecret(i).map(_.flatMap(e => box.flatMap(_.decrypt(e))))),
+        SecretContext.cloud(rowId),
+        id.flatTraverse(i =>
+          config.cloudSecret(i).map(_.flatMap(e => box.flatMap(_.decrypt(e, SecretContext.cloud(i)))))
+        ),
         clouds.probe(probe, _),
         // AWS は確かめで分かったアカウント ID を覚える（S3 を自分のアカウントのバケットに限るため. 分からなければ保存しない）
         (enc, who) =>
           (x.provider, clouds.accountIdOf(who)) match {
             case (CloudProvider.Aws, None) => IO.pure(Left(s"AWS のアカウント ID を確かめられませんでした（$who）"))
             case (_, acct) =>
-              config.saveCloudCredential(id, x.copy(config = x.config ++ acct.map(clouds.AccountId -> _)), enc)
+              config.saveCloudCredential(id, x.copy(config = x.config ++ acct.map(clouds.AccountId -> _)), enc, rowId)
                 .flatTap(_.traverse_(c => clouds.forget(c.id))).map(_.map(_.copy(identity = Some(who))))
           }
       )

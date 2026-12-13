@@ -16,7 +16,7 @@ import skakapo.db.*
 import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Log, Metrics, RumRoutes, Telemetry}
 import sbirds.push.{PushService, PushStore}
 import skakapo.core.ErrorCode
-import sbirds.http.{Errors, Health, SecurityHeaders, Spa, UserEventRoutes, UserReconciler}
+import sbirds.http.{Errors, Health, SecretRewrap, SecurityHeaders, Spa, UserEventRoutes, UserReconciler}
 
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
@@ -27,6 +27,7 @@ final case class AppConfig(port: Int,
                            api: ApiConfig,
                            staticDir: Option[String],
                            appSecret: Option[String],
+                           appSecretPrevious: List[String],
                            node: String,
                            slots: Int,
                            workDir: String,
@@ -66,7 +67,7 @@ object Main extends IOApp.Simple {
         oidc <- Resource.eval(cfg.oidc.traverse(OidcClient.create(_, http)))
         users = new UserStore(xa)
         sess = new SessionAuth(users, cfg.api)
-        box = cfg.appSecret.map(SecretBox(_))
+        box = cfg.appSecret.map(SecretBox(_, cfg.appSecretPrevious))
         config = new ConfigStore(xa)
         connStore = new ConnectionStore(xa)
         store = new SessionStore(xa)
@@ -137,6 +138,8 @@ object Main extends IOApp.Simple {
         )
         lock = new JobLock(xa, cfg.node)
         _ <- purgeLoop(users, connStore, store, workBase, mirrors, lock).background
+        // 保存した秘密を今の鍵の v2 に書き直す（JobLock で 1 台だけ. APP_SECRET が無ければ暗号文を開けないので動かさない）
+        _ <- box.traverse_(b => SecretRewrap.run(xa, lock, b)(SecretColumns.all)).background
         // IdP（sruru）で使えなくなった利用者を止める（知らせの受け口と、1 日 1 回の照らし合わせ. OIDC を使うときだけ）
         idpEvents = new IdpUserEvents(users)
         _ <- UserReconciler.optional(oidc, http, lock, idpEvents)(users.oidcSubs).background

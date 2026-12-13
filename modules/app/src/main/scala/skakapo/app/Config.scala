@@ -3,6 +3,7 @@ package skakapo.app
 import sbirds.http.Env.*
 import sbirds.db.*
 import cats.effect.*
+import cats.syntax.all.*
 import skakapo.api.*
 import sbirds.auth.OidcConfig
 
@@ -45,10 +46,8 @@ object Config {
       outbound <-
         if devLogin then Right(sbirds.net.NetGuard.Policy.allowAll)
         else sbirds.net.NetGuard.Policy.allowList(list("OUTBOUND_ALLOW_HOSTS"), sbirds.net.NetGuard.Allow.Private)
-      secret <- opt("APP_SECRET") match {
-        case Some(s) if s.length < 16 => Left("APP_SECRET は16文字以上にしてください")
-        case s => Right(s)
-      }
+      // 秘密の値を暗号化する鍵（無ければ連携を使えない. あれば 32 文字以上）
+      secret <- opt("APP_SECRET").traverse(sbirds.auth.SecretBox.checkSecret(_))
       // このノードで同時に動かす実行の数（エージェントは重いので、マシンの大きさに合わせる）
       slots <- int("WORKER_SLOTS").getOrElse(2) match {
         case n if n >= 0 && n <= 64 => Right(n)
@@ -102,6 +101,7 @@ object Config {
       ),
       staticDir = opt("STATIC_DIR"),
       appSecret = secret,
+      appSecretPrevious = sbirds.auth.SecretBox.previous(opt("APP_SECRET_PREVIOUS")),
       node = opt("NODE_NAME").getOrElse(hostName).take(100),
       slots = slots,
       workDir = opt("WORK_DIR").getOrElse("work"),

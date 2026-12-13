@@ -6,7 +6,7 @@ import io.circe.Json
 import io.circe.syntax.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
-import skakapo.auth.SecretBox
+import skakapo.auth.{SecretBox, SecretContext}
 import skakapo.core.ErrorCode
 import skakapo.db.*
 import skakapo.shared.*
@@ -50,6 +50,8 @@ final class AdminServiceRoutes(config: ConfigStore,
   private def saveService(id: Option[UUID], r: ServiceReq): IO[Response[IO]] =
     id.flatTraverse(config.service).flatMap { before =>
       val newAgentToken = r.agentToken.map(_.trim).filter(_.nonEmpty)
+      // 新しく作るときの ID（暗号化の文脈に使う）
+      val rowId = id.getOrElse(UUID.randomUUID())
       def host(u: String) = skakapo.agent.GitAuth.origin(u)
       // 送り先（MCP・トークンの URL）を変えたのに秘密を入れ直さないときは断る（保存してある秘密を別のホストへ送らせない）
       val moved = before.flatMap { b =>
@@ -78,7 +80,10 @@ final class AdminServiceRoutes(config: ConfigStore,
         conns.probe(probe, t).map(_.bimap(e => s"エージェント専用アカウントのキーで ${r.name} の MCP に接続できませんでした: $e", _ => ()))
       }
       valid(moved.toLeft(()).flatMap(_ =>
-        (secretField(r.secret, "シークレット"), secretField(r.agentToken, "エージェント専用アカウントのキー")).tupled
+        (
+          secretField(r.secret, "シークレット", SecretContext.serviceOauth(rowId)),
+          secretField(r.agentToken, "エージェント専用アカウントのキー", SecretContext.serviceAgent(rowId))
+        ).tupled
       )) {
         (sec, agent) =>
           check.flatMap(valid(_) { _ =>
@@ -88,7 +93,7 @@ final class AdminServiceRoutes(config: ConfigStore,
               host(b.mcpUrl) != host(r.mcpUrl) || host(b.oauth.tokenUrl) != host(r.oauth.tokenUrl) ||
                 host(b.baseUrl) != host(r.baseUrl)
             )
-            saved(id)(config.saveService(id, r, sec, agent).flatMap(_.flatTraverse(sid =>
+            saved(id)(config.saveService(id, r, sec, agent, rowId).flatMap(_.flatTraverse(sid =>
               ((if hostsMoved then conns.disconnectAll(sid) else conns.forget(conns.AgentKey, sid)) *>
                 config.service(sid))
                 .flatTap(s =>

@@ -123,12 +123,16 @@ final class ConfigStore(xa: Transactor[IO]) extends TxStore(xa) {
       String
     )].to[List].map(_.toMap))
 
-  /** secret・agentToken: None は変えない、Some("") は消す、Some(暗号化した値) は置き換える. */
+  /**
+   * secret・agentToken: None は変えない、Some("") は消す、Some(暗号化した値) は置き換える.
+   * newId は新しく作るときの ID（暗号化の文脈に使うので、呼ぶ側が決める）.
+   */
   def saveService(id: Option[UUID],
                   r: ServiceReq,
                   secret: Option[String],
-                  agentToken: Option[String] = None): IO[Either[String, UUID]] = tx {
-    val sid = id.getOrElse(UUID.randomUUID())
+                  agentToken: Option[String],
+                  newId: UUID): IO[Either[String, UUID]] = tx {
+    val sid = id.getOrElse(newId)
     val upsert = id match {
       case None =>
         sql"""insert into service (id, key, name, kind, base_url, mcp_url, description, notes, oauth, oauth_secret, manual_token, enabled, position,
@@ -136,7 +140,8 @@ final class ConfigStore(xa: Transactor[IO]) extends TxStore(xa) {
               values ($sid, ${r.key}, ${r.name}, ${r.kind}, ${r.baseUrl}, ${r.mcpUrl}, ${r.description}, ${r.notes}, ${r.oauth.asJson},
                       ${secret.getOrElse(
             ""
-          )}, ${r.manualToken}, ${r.enabled}, ${r.position}, ${r.agentAccount}, ${agentToken.getOrElse("")})
+          )}, ${r.manualToken}, ${r.enabled}, ${r.position}, ${r.agentAccount}, ${agentToken
+            .getOrElse("")})
               on conflict (key) do nothing""".update.run
       case Some(_) =>
         (fr"""update service set key = ${r.key}, name = ${r.name}, kind = ${r.kind}, base_url = ${r.baseUrl}, mcp_url = ${r.mcpUrl},
@@ -155,13 +160,14 @@ final class ConfigStore(xa: Transactor[IO]) extends TxStore(xa) {
   /**
    * 構築の道具が渡した sBirds シリーズの相手に合わせる（SBIRDS_SERVICES）. URL・MCP の URL・OAuth・シークレット（暗号化した値）を入れて有効にする.
    * 名前・説明・決まり・専用アカウントは変えない. 行が無ければ作る（description は既定の説明）. 返すのは行の ID と、送り先（URL・MCP・トークン）のホストが変わったか.
+   * secret は行の ID から暗号化した値を作る（ID が文脈になるため）.
    */
   def syncService(key: String,
                   description: String,
                   baseUrl: String,
                   mcpUrl: String,
                   oauth: OAuthConfig,
-                  secret: String): IO[(UUID, Boolean)] = tx {
+                  secret: UUID => String): IO[(UUID, Boolean)] = tx {
     def host(u: String) =
       scala.util.Try(java.net.URI.create(u)).toOption.flatMap(x => Option(x.getAuthority)).getOrElse("")
     sql"select id, base_url, mcp_url, oauth from service where key = $key for update".query[(
@@ -177,11 +183,16 @@ final class ConfigStore(xa: Transactor[IO]) extends TxStore(xa) {
             was.nonEmpty && host(was) != host(now)
           )
           sql"""update service set kind = ${ServiceKind.Sbirds}, base_url = $baseUrl, mcp_url = $mcpUrl, oauth = ${oauth.asJson},
-                oauth_secret = $secret, enabled = true, updated_at = now() where id = $id""".update.run.as((id, moved))
+                oauth_secret = ${secret(id)}, enabled = true, updated_at = now() where id = $id""".update.run.as((
+            id,
+            moved
+          ))
         case None =>
           val id = UUID.randomUUID()
           sql"""insert into service (id, key, name, kind, base_url, mcp_url, description, oauth, oauth_secret, manual_token, enabled, position)
-                values ($id, $key, $key, ${ServiceKind.Sbirds}, $baseUrl, $mcpUrl, $description, ${oauth.asJson}, $secret, false, true,
+                values ($id, $key, $key, ${ServiceKind.Sbirds}, $baseUrl, $mcpUrl, $description, ${oauth.asJson}, ${secret(
+              id
+            )}, false, true,
                         coalesce((select max(position) from service), 0) + 1)""".update.run.as((id, false))
       }
   }
@@ -210,13 +221,16 @@ final class ConfigStore(xa: Transactor[IO]) extends TxStore(xa) {
    * 1行を保存する: id がなければ新しく作り（一意の列 uniqueCol が重なれば作らない）、あれば更新する（ほかの行と uniqueCol が重ならないときだけ）.
    * insert は「insert into … values (…)」（新しい ID を受け取る）、update は「update … set …」（where は付けない）. 作れなかった・見つからなければ None.
    */
-  private def saveRow[A: Read](id: Option[UUID], table: String, uniqueCol: String, uniqueVal: String, cols: Fragment)(
+  private def saveRow[A: Read](id: Option[UUID],
+                               table: String,
+                               uniqueCol: String,
+                               uniqueVal: String,
+                               cols: Fragment,
+                               newId: UUID = UUID.randomUUID())(
     insert: UUID => Fragment,
     update: Fragment): ConnectionIO[Option[A]] = id match {
     case None =>
-      (insert(
-        UUID.randomUUID()
-      ) ++ Fragment.const(s"on conflict ($uniqueCol) do nothing returning") ++ cols).query[A].option
+      (insert(newId) ++ Fragment.const(s"on conflict ($uniqueCol) do nothing returning") ++ cols).query[A].option
     case Some(x) =>
       (update ++ fr"where id = $x and not exists (select 1 from" ++ Fragment.const(s"$table o where o.$uniqueCol =") ++
         fr"$uniqueVal and o.id <> $x) returning" ++ cols).query[A].option
@@ -260,10 +274,13 @@ final class ConfigStore(xa: Transactor[IO]) extends TxStore(xa) {
   def gitAccountWithToken(id: UUID): IO[Option[(GitAccountDto, String)]] =
     tx((fr"select" ++ accountCols ++ fr", token from git_account where id = $id").query[(GitAccountDto, String)].option)
 
-  /** token: None は変えない（新しく作るときは必須）. */
-  def saveGitAccount(id: Option[UUID], r: GitAccountReq, token: Option[String]): IO[Either[String, GitAccountDto]] =
+  /** token: None は変えない（新しく作るときは必須）. newId は新しく作るときの ID（暗号化の文脈に使うので、呼ぶ側が決める）. */
+  def saveGitAccount(id: Option[UUID],
+                     r: GitAccountReq,
+                     token: Option[String],
+                     newId: UUID): IO[Either[String, GitAccountDto]] =
     tx(
-      saveRow[GitAccountDto](id, "git_account", "name", r.name, accountCols)(
+      saveRow[GitAccountDto](id, "git_account", "name", r.name, accountCols, newId)(
         aid =>
           fr"""insert into git_account (id, name, provider, api_url, username, token, author_name, author_email, auth_kind, app_id, installation_id)
               values ($aid, ${r.name}, ${r.provider}, ${r.apiUrl}, ${r.username}, ${token.getOrElse(
@@ -313,11 +330,12 @@ final class ConfigStore(xa: Transactor[IO]) extends TxStore(xa) {
   private def groupsOf(r: CloudCredentialReq): List[UUID] =
     if r.access == CloudProvider.AccessGroups then r.groups.distinct else Nil
 
-  /** secret: None は変えない（新しく作るときは必須）. */
+  /** secret: None は変えない（新しく作るときは必須）. newId は新しく作るときの ID（暗号化の文脈に使うので、呼ぶ側が決める）. */
   def saveCloudCredential(id: Option[UUID],
                           r: CloudCredentialReq,
-                          secret: Option[String]): IO[Either[String, CloudCredentialDto]] = tx(
-    saveRow[CloudRow](id, "cloud_credential", "name", r.name, cloudCols)(
+                          secret: Option[String],
+                          newId: UUID): IO[Either[String, CloudCredentialDto]] = tx(
+    saveRow[CloudRow](id, "cloud_credential", "name", r.name, cloudCols, newId)(
       cid =>
         fr"""insert into cloud_credential (id, name, provider, config, secret, notes, enabled, access, access_groups)
               values ($cid, ${r.name}, ${r.provider}, ${r.config.asJson}, ${secret.getOrElse(

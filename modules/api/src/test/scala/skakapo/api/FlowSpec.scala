@@ -14,7 +14,8 @@ import org.http4s.client.Client
 import org.http4s.headers.{Authorization, Cookie}
 import org.http4s.implicits.*
 import skakapo.agent.*
-import skakapo.auth.SecretBox
+import skakapo.auth.{SecretBox, SecretContext}
+import sbirds.http.SecretRewrap
 import skakapo.db.*
 import skakapo.shared.*
 
@@ -152,6 +153,24 @@ class FlowSpec extends munit.CatsEffectSuite {
 
   private final case class Env(app: HttpApp[IO], xa: doobie.Transactor[IO])
 
+  /** テストの APP_SECRET（32 文字以上）. */
+  private val TestSecret = "test-app-secret-0123456789-abcdefghij"
+
+  /** 前の形（v1: AAD なし、鍵は SHA-256(salt + secret)）の暗号文を作る（書き直しの確かめ用）. */
+  private def v1(plain: String): String = {
+    val key = java.security.MessageDigest.getInstance("SHA-256")
+      .digest(("skakapo-secret-box:" + TestSecret).getBytes("UTF-8"))
+    val iv = new Array[Byte](12)
+    new java.security.SecureRandom().nextBytes(iv)
+    val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+    c.init(
+      javax.crypto.Cipher.ENCRYPT_MODE,
+      new javax.crypto.spec.SecretKeySpec(key, "AES"),
+      new javax.crypto.spec.GCMParameterSpec(128, iv)
+    )
+    "v1:" + java.util.Base64.getEncoder.encodeToString(iv ++ c.doFinal(plain.getBytes("UTF-8")))
+  }
+
   private val fixture = ResourceSuiteLocalFixture(
     "app",
     for {
@@ -166,7 +185,7 @@ class FlowSpec extends munit.CatsEffectSuite {
       store = new SessionStore(xa); nodes = new NodeStore(xa)
       _ <- Resource.eval(config.seedDefaults)
       http = Client.fromHttpApp(fakeSkea.orNotFound)
-      box = Some(SecretBox("test-app-secret-0123456789"))
+      box = Some(SecretBox(TestSecret))
       mcp = new Mcp(http)
       conns = new Connections(config, connStore, box, http, mcp, apiCfg.publicUrl)
       work = Files.createTempDirectory("skakapo-flow")
@@ -1002,7 +1021,7 @@ class FlowSpec extends munit.CatsEffectSuite {
   }
 
   test("Git の共有アカウント: トークンは暗号化して保存し、画面に返さない. リポジトリに結び付けられる") {
-    val testBox = SecretBox("test-app-secret-0123456789")
+    val testBox = SecretBox(TestSecret)
     val req = GitAccountReq("bot", GitProvider.Github, "", "", Some("ghp_secret_value"), "skakapo", "bot@example.com")
     for {
       admin <- login("管理者", admin = true)
@@ -1023,7 +1042,8 @@ class FlowSpec extends munit.CatsEffectSuite {
       // DB にも平文では残らない. 復号すると元に戻る
       enc <- sql"select token from git_account where id = ${acc.id}".query[String].unique.transact(fixture().xa)
       _ = assert(!enc.contains("ghp_secret_value"))
-      _ = assertEquals(testBox.decrypt(enc), Some("ghp_secret_value"))
+      _ = assert(enc.startsWith(testBox.currentPrefix), enc)
+      _ = assertEquals(testBox.decrypt(enc, SecretContext.gitAccount(acc.id)), Some("ghp_secret_value"))
       // API の URL を変えるなら、秘密を入れ直さないと保存できない
       _ <- json(
         admin,
@@ -1041,7 +1061,7 @@ class FlowSpec extends munit.CatsEffectSuite {
       )
       t <- new ConfigStore(fixture().xa).gitAccountWithToken(acc.id)
       _ = assertEquals(
-        t.map(x => (x._1.authorName, testBox.decrypt(x._2))),
+        t.map(x => (x._1.authorName, testBox.decrypt(x._2, SecretContext.gitAccount(acc.id)))),
         Some(("skakapo-bot", Some("ghp_secret_value")))
       )
       // リポジトリに結び付ける（存在しないアカウント・user:pass@ 入りの URL は断る）
@@ -1250,7 +1270,7 @@ class FlowSpec extends munit.CatsEffectSuite {
   test("SBIRDS_SERVICES: 起動のたびに sBirds の相手の URL・OAuth・シークレットを合わせて有効にし、管理者の説明は残す. 無い相手は作る") {
     val xa = fixture().xa
     val config = new ConfigStore(xa)
-    val box = SecretBox("test-app-secret-0123456789")
+    val box = SecretBox(TestSecret)
     val conns =
       new Connections(
         config,
@@ -1304,7 +1324,8 @@ class FlowSpec extends munit.CatsEffectSuite {
           "read write"
         ))
       )
-      _ = assertEquals(box.decrypt(s), Some(sec))
+      sid <- sql"select id from service where key = 'skotare'".query[UUID].unique.transact(xa)
+      _ = assertEquals(box.decrypt(s, SecretContext.serviceOauth(sid)), Some(sec))
       (_, _, so, _, _, _, _) <- row("stui")
       _ = assertEquals(so.hcursor.get[String]("scopes").toOption, Some("read write chat"))
       // 既定に無い相手は作る（spiwakawaka は既定に入っている）
@@ -1319,7 +1340,7 @@ class FlowSpec extends munit.CatsEffectSuite {
         "https://skotare.test",
         "https://skotare.test/mcp",
         OAuthConfig("https://skotare.test/oauth/authorize", "https://skotare.test/oauth/token", "skakapo", "read"),
-        "x"
+        _ => "x"
       )
       _ = assert(!same._2)
       moved <- config.syncService(
@@ -1328,9 +1349,54 @@ class FlowSpec extends munit.CatsEffectSuite {
         "https://status.test",
         "https://status.test/mcp",
         OAuthConfig("https://status.test/oauth/authorize", "https://status.test/oauth/token", "skakapo", "read"),
-        "x"
+        _ => "x"
       )
       _ = assert(moved._2)
+    } yield ()
+  }
+
+  // ---------------------------------------------------------------- 秘密の値の暗号化（v2・起動のときの書き直し）
+
+  test("秘密の値: 前の形（v1）の値は起動の書き直しで今の鍵の v2 になり、同じ値として使える. 別の行に写すと開けない. 秘密の無い行は数えない") {
+    val xa = fixture().xa
+    val box = SecretBox(TestSecret)
+    val (a, b) = (UUID.randomUUID(), UUID.randomUUID())
+    def token(id: UUID) = sql"select token from git_account where id = $id".query[String].unique.transact(xa)
+    for {
+      user <- login("書き直しの人", admin = false)
+      me <- json(user, Method.GET, "/api/me").map(_.as[MeDto].toOption.get)
+      skea <- sql"select id from service where key = 'skea'".query[UUID].unique.transact(xa)
+      _ <- sql"""insert into git_account (id, name, provider, token) values ($a, 'old-bot-a', 'github', ${v1(
+          "ghp_old_a"
+        )}),
+                ($b, 'old-bot-b', 'github', ${v1("ghp_old_b")})""".update.run.transact(xa)
+      _ <- sql"""insert into connection (user_id, service_id, token, refresh, scope, via)
+                 values (${me.id}, $skea, ${v1("skea_old_access")}, ${v1(
+          "skea_old_refresh"
+        )}, '', 'oauth')""".update.run
+        .transact(xa)
+      // 秘密の無いサービス（oauth_secret・agent_token が空の文字列）があっても、開けない値には数えない
+      blank <-
+        sql"select count(*) from service where oauth_secret = '' or agent_token = ''".query[Long].unique.transact(xa)
+      _ = assert(blank > 0L, blank)
+      // 開けないのは、ほかのテストが入れた暗号文でない値（SBIRDS_SERVICES の同期のテストの "x"）だけ
+      bogus <- sql"select count(*)::int from service where oauth_secret = 'x'".query[Int].unique.transact(xa)
+      r <- SecretColumns.all.traverse(SecretRewrap.column(xa, box, _)).map(_.reduce(_ + _))
+      _ = assert(r.done >= 4 && r.failed == bogus, (r, bogus))
+      ta <- token(a)
+      tb <- token(b)
+      _ = assert(ta.startsWith(box.currentPrefix) && tb.startsWith(box.currentPrefix), (ta, tb))
+      _ = assertEquals(box.decrypt(ta, SecretContext.gitAccount(a)), Some("ghp_old_a"))
+      // 別の行の暗号文を写しても開けない
+      _ = assertEquals(box.decrypt(ta, SecretContext.gitAccount(b)), None)
+      c <- new ConnectionStore(xa).find(me.id, skea).map(_.get)
+      _ = assertEquals(box.decrypt(c.token, SecretContext.connectionToken(me.id, skea)), Some("skea_old_access"))
+      _ = assertEquals(box.decrypt(c.refresh, SecretContext.connectionRefresh(me.id, skea)), Some("skea_old_refresh"))
+      // もう一度動かしても、書き直したものは対象にならない
+      again <- SecretColumns.all.traverse(SecretRewrap.column(xa, box, _)).map(_.reduce(_ + _))
+      _ = assertEquals(again, SecretRewrap.Result(0, bogus))
+      _ <- sql"delete from git_account where id in ($a, $b)".update.run.transact(xa)
+      _ <- sql"delete from connection where user_id = ${me.id}".update.run.transact(xa)
     } yield ()
   }
 

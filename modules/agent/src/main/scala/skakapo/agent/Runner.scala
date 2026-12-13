@@ -94,7 +94,7 @@ final class Runner(sessions: SessionStore,
         case Some(id) =>
           IO.pure(accounts.get(id).flatten).map(_.flatMap {
             (a, enc) =>
-              box.flatMap(_.decrypt(enc)).map { secret =>
+              box.flatMap(_.decrypt(enc, skakapo.auth.SecretContext.gitAccount(a.id))).map { secret =>
                 val api = GitHosts.apiFor(a.provider, a.apiUrl, r.url)
                 val author = Option.when(a.authorName.nonEmpty)(a.authorName ->
                   (if a.authorEmail.nonEmpty then a.authorEmail else Runner.NoEmail))
@@ -189,7 +189,7 @@ final class Runner(sessions: SessionStore,
             config.enabledCloudCredentialsWithSecret.map(_.filter(_._1.usableBy(
               u.isAdmin && !r.viaToken,
               group.map(_.id)
-            )).flatMap((c, enc) => box.flatMap(_.decrypt(enc)).map(c -> _)))
+            )).flatMap((c, enc) => box.flatMap(_.decrypt(enc, skakapo.auth.SecretContext.cloud(c.id))).map(c -> _)))
           k = k0.copy(clouds = cloud.map(_._1))
           rt <- config.requestType(s.requestType)
           all = k.services.map(_._1)
