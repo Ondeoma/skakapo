@@ -23,7 +23,7 @@ val http4sServer = Seq(
 lazy val sbirdsLib = sys.env
   .get("SBIRDS_LIB")
   .map(p => file(p).getCanonicalFile.toURI)
-  .getOrElse(uri("https://github.com/Ondeoma/sbirds-lib.git#v0.5.29"))
+  .getOrElse(uri("https://github.com/Ondeoma/sbirds-lib.git#v0.5.30"))
 lazy val libSharedJVM = ProjectRef(sbirdsLib, "sharedJVM")
 lazy val libSharedJS = ProjectRef(sbirdsLib, "sharedJS")
 lazy val libObserve = ProjectRef(sbirdsLib, "observe")
@@ -36,6 +36,7 @@ lazy val libDevidp = ProjectRef(sbirdsLib, "devidp")
 lazy val libDb = ProjectRef(sbirdsLib, "db")
 lazy val libNet = ProjectRef(sbirdsLib, "net")
 lazy val libOauth = ProjectRef(sbirdsLib, "oauth")
+lazy val libLinks = ProjectRef(sbirdsLib, "links")
 
 lazy val commonTest = Seq(
   libraryDependencies ++= Seq(
@@ -106,7 +107,7 @@ lazy val devidp = (project in file("modules/devidp"))
 
 // エージェント: Claude API（Anthropic の Java SDK）とのやりとり・各サービスの MCP の呼び出し・Git の作業・実行の取り合い（冗長構成）
 lazy val agent = (project in file("modules/agent"))
-  .dependsOn(core, db, auth, libObserve, libPush, libNet)
+  .dependsOn(core, db, auth, libObserve, libPush, libNet, libLinks)
   .settings(commonTest)
   .settings(
     libraryDependencies ++= Seq(

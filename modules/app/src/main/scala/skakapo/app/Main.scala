@@ -143,6 +143,8 @@ object Main extends IOApp.Simple {
         // IdP（sruru）で使えなくなった利用者を止める（知らせの受け口と、1 日 1 回の照らし合わせ. OIDC を使うときだけ）
         idpEvents = new IdpUserEvents(users)
         _ <- UserReconciler.optional(oidc, http, lock, idpEvents)(users.oidcSubs).background
+        // 保存した sBirds シリーズのサービスのトークンが、連携を始めた利用者のものかを確かめる（別のアカウントで許可されたものを消す）
+        _ <- conns.accountCheck(lock).background
         // 起動の 2 分後と、そのあと 1 日ごとに、共有アカウントのあるリポジトリの控えを温める
         _ <- mirrors.traverse_(_ =>
           Periodic.run(2.minutes, 24.hours, ErrorCode.MirrorWarmFailed)(runner.warmMirrors).background.void

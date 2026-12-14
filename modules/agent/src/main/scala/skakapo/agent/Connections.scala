@@ -76,7 +76,7 @@ final class Connections(config: ConfigStore,
                     IO.pure(b.decrypt(n.token, tokenCtx))
                   case _ => Log.report(ErrorCode.TokenRefreshFailed, s"${s.key}: $e").as(None)
                 }
-              case Right((access, newRefresh, scope, expires)) =>
+              case Right((access, newRefresh, scope, expires, _)) =>
                 // refresh token が返らなければ、前のものを使い続ける
                 store.save(c.copy(
                   token = b.encrypt(access, tokenCtx),
@@ -93,7 +93,10 @@ final class Connections(config: ConfigStore,
 
   // ---------------------------------------------------------------- OAuth
 
-  /** 連携を始める. IdP（各サービス）の許可の画面の URL を返す. */
+  /**
+   * 連携を始める. IdP（各サービス）の許可の画面の URL を返す.
+   * sBirds シリーズのサービスには、連携を始めた利用者の IdP の sub を login_hint で渡す（相手に別の人でログインしていれば許可させない）.
+   */
   def start(userId: UUID, s: ServiceDto, returnTo: String): IO[Either[String, Uri]] =
     if !s.enabled then IO.pure(Left("このサービスは無効です"))
     else if !s.oauth.usable then IO.pure(Left("このサービスは OAuth の設定がありません（管理者に連絡するか、API トークンで連携してください）"))
@@ -102,17 +105,65 @@ final class Connections(config: ConfigStore,
       Uri.fromString(s.oauth.authorizeUrl) match {
         case Left(_) => IO.pure(Left("OAuth の認可の URL が正しくありません"))
         case Right(u) =>
-          store.saveState(state, userId, s.id, verifier, returnTo).as(Right(u.withQueryParams(Map(
-            "response_type" -> "code",
-            "client_id" -> s.oauth.clientId,
-            "redirect_uri" -> callbackUrl,
-            "state" -> state,
-            "code_challenge" -> Crypto.pkceChallenge(verifier),
-            "code_challenge_method" -> "S256"
-          ) ++
-            Option.when(s.oauth.scopes.trim.nonEmpty)("scope" -> s.oauth.scopes.trim))))
+          expectedSub(userId, s).flatMap(hint =>
+            store.saveState(state, userId, s.id, verifier, returnTo).as(Right(u.withQueryParams(Map(
+              "response_type" -> "code",
+              "client_id" -> s.oauth.clientId,
+              "redirect_uri" -> callbackUrl,
+              "state" -> state,
+              "code_challenge" -> Crypto.pkceChallenge(verifier),
+              "code_challenge_method" -> "S256"
+            ) ++
+              Option.when(s.oauth.scopes.trim.nonEmpty)("scope" -> s.oauth.scopes.trim) ++
+              hint.map("login_hint" -> _))))
+          )
       }
     }
+
+  /** sBirds シリーズのサービスなら、利用者の IdP の sub（ほかのサービスとは照らさない）. */
+  private def expectedSub(userId: UUID, s: ServiceDto): IO[Option[String]] =
+    if s.kind == ServiceKind.Sbirds then store.subOf(userId) else IO.pure(None)
+
+  /** sBirds シリーズのサービスの OAuth の入口（トークンの URL の /oauth/token を name に替えたもの. 形が違えば None）. */
+  private def sbirdsEndpoint(s: ServiceDto, name: String): Option[Uri] =
+    Option.when(s.kind == ServiceKind.Sbirds && s.oauth.tokenUrl.endsWith("/oauth/token"))(
+      s.oauth.tokenUrl.stripSuffix("/oauth/token") + s"/oauth/$name"
+    ).flatMap(Uri.fromString(_).toOption)
+
+  /** sBirds シリーズのサービスのトークンを失効させる（届かなくても何もしない）. */
+  private def revokeAt(s: ServiceDto, secret: String, token: String): IO[Unit] =
+    sbirdsEndpoint(s, "revoke").traverse_(u =>
+      http.run(Request[IO](Method.POST, u).withEntity(UrlForm("token" -> token)).putHeaders(
+        Authorization(BasicCredentials(s.oauth.clientId, secret))
+      )).use(_ => IO.unit).timeout(10.seconds).handleError(_ => ())
+    )
+
+  /**
+   * 保存した sBirds シリーズのサービスのトークンが、連携を始めた利用者のものかを確かめ、違うものを失効させて消す
+   * （別のアカウントで許可されたトークンの片付け. 起動の後と 1 日 1 回. 1 ノードだけ）. 古い版のサービス・届かないサービスでは何も消さない.
+   */
+  def accountCheck(lock: sbirds.db.JobLock): IO[Nothing] =
+    sbirds.links.LinkAccountCheck.schedule(Some(lock))(
+      box.fold(IO.pure(0))(b =>
+        config.services().flatMap(_.filter(s => s.oauth.usable && sbirdsEndpoint(s, "whoami").isDefined).traverse(s =>
+          config.serviceSecret(s.id).map(_.flatMap(b.decrypt(_, Ctx.serviceOauth(s.id))).getOrElse("")).flatMap {
+            secret =>
+              val auth = Authorization(BasicCredentials(s.oauth.clientId, secret))
+              store.oauthTokens(s.id).flatMap(ts =>
+                sbirds.links.LinkAccountCheck.verifyAll[(UUID, String)](
+                  ts,
+                  (uid, enc) => IO.pure(b.decrypt(enc, Ctx.connectionToken(uid, s.id))),
+                  (uid, _) => store.subOf(uid),
+                  t => sbirds.links.LinkClient.owner(http, sbirdsEndpoint(s, "whoami").get, auth, t),
+                  (item, t) =>
+                    revokeAt(s, secret, t) *> store.deleteIf(item._1, s.id, item._2) *> forget(item._1, s.id),
+                  (uid, _) => s"provider=${s.key} user=$uid"
+                )
+              )
+          }
+        ).map(_.sum))
+      )
+    )
 
   /** 各サービスから戻ってきたところ. 認可コードをトークンに換えて保存する. (サービス, 戻る先). */
   def finish(state: String, code: String, userId: UUID): IO[Either[String, (ServiceDto, String)]] =
@@ -129,18 +180,27 @@ final class Connections(config: ConfigStore,
               case Left(e) => IO.pure(Left(e))
               case Right(b) =>
                 val secret = enc.flatMap(b.decrypt(_, Ctx.serviceOauth(s.id))).getOrElse("")
-                tokenRequest(
-                  s,
-                  secret,
-                  List(
-                    "grant_type" -> "authorization_code",
-                    "code" -> code,
-                    "redirect_uri" -> callbackUrl,
-                    "code_verifier" -> verifier
-                  )
-                ).flatMap {
-                  case Left(e) => IO.pure(Left(e))
-                  case Right((access, refresh, scope, expires)) =>
+                (
+                  tokenRequest(
+                    s,
+                    secret,
+                    List(
+                      "grant_type" -> "authorization_code",
+                      "code" -> code,
+                      "redirect_uri" -> callbackUrl,
+                      "code_verifier" -> verifier
+                    )
+                  ),
+                  expectedSub(userId, s)
+                ).flatMapN {
+                  case (Left(e), _) => IO.pure(Left(e))
+                  // 相手で許可した人が、連携を始めた人と違う（相手に別のアカウントでログインしていた）. 古い版の相手は sub を返さない
+                  case (Right((access, _, _, _, sub)), expected) if sbirds.links.LinkClient.mismatched(expected, sub) =>
+                    revokeAt(s, secret, access) *>
+                      Log.report(sbirds.shared.LibErrorCode.LinkAccountMismatch, s"provider=${s.key} user=$userId").as(
+                        Left(sbirds.shared.LinkResult.accountMismatchMessage(s.name))
+                      )
+                  case (Right((access, refresh, scope, expires, _)), _) =>
                     store.save(Connection(
                       userId,
                       s.id,
@@ -161,7 +221,10 @@ final class Connections(config: ConfigStore,
   private def tokenRequest(
     s: ServiceDto,
     secret: String,
-    grant: List[(String, String)]): IO[Either[String, (String, Option[String], String, Option[Instant])]] = {
+    grant: List[(
+      String,
+      String
+    )]): IO[Either[String, (String, Option[String], String, Option[Instant], Option[String])]] = {
     val github = s.kind == ServiceKind.Github
     // sBirds シリーズはクライアントの認証を Basic で受ける. GitHub は本文の client_secret
     val form = UrlForm((grant ++ List("client_id" -> s.oauth.clientId) ++
@@ -172,7 +235,7 @@ final class Connections(config: ConfigStore,
       form,
       Option.when(!github)(Authorization(BasicCredentials(s.oauth.clientId, secret)))
     )
-      .map(_.map(t => (t.access, t.refresh, t.scope, t.expiresIn.map(Instant.now().plusSeconds(_)))))
+      .map(_.map(t => (t.access, t.refresh, t.scope, t.expiresIn.map(Instant.now().plusSeconds(_)), t.sub)))
   }
 
   // ---------------------------------------------------------------- 貼り付けたトークン

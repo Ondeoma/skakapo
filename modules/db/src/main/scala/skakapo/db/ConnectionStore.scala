@@ -47,6 +47,20 @@ final class ConnectionStore(xa: Transactor[IO]) extends TxStore(xa) {
       Connection
     ].option)
 
+  /** サービスの、OAuth で連携したものの一覧（(利用者, 暗号化したトークン). 持ち主の確認で使う）. */
+  def oauthTokens(serviceId: UUID): IO[List[(UUID, String)]] = tx(
+    sql"select user_id, token from connection where service_id = $serviceId and via = 'oauth' order by user_id"
+      .query[(UUID, String)].to[List]
+  )
+
+  /** トークンが token のままなら消す（確かめている間に連携し直したものは消さない）. */
+  def deleteIf(userId: UUID, serviceId: UUID, token: String): IO[Unit] = tx(
+    sql"delete from connection where user_id = $userId and service_id = $serviceId and token = $token".update.run.void
+  )
+
+  /** 利用者の IdP の sub（連携を始めた利用者と、sBirds シリーズのサービスのトークンの持ち主を照らす）. */
+  def subOf(userId: UUID): IO[Option[String]] = tx(AccountSql().subOf(userId))
+
   // ---------------------------------------------------------------- OAuth の途中の状態
 
   def saveState(state: String, userId: UUID, serviceId: UUID, verifier: String, returnTo: String): IO[Unit] = tx(
