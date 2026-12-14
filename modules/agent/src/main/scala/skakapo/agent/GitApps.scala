@@ -7,6 +7,7 @@ import io.circe.syntax.*
 import org.http4s.*
 import org.http4s.client.Client
 import org.http4s.headers.Authorization
+import sbirds.auth.{OAuthToken, TokenCache}
 import skakapo.shared.{GitAccountDto, GitAuthKind, RepositoryDto}
 
 import scala.concurrent.duration.*

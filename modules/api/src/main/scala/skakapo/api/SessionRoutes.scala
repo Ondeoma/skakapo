@@ -193,7 +193,7 @@ final class SessionRoutes(store: SessionStore,
             AttachmentRule.check(ct, data.length.toLong) match {
               case Left(e) => err(ErrorCode.AttachmentTooLarge, e)
               case Right(_) =>
-                if AttachmentRule.ImageTypes.contains(ct) && skakapo.shared.AvatarImage.detect(data).forall(_ != ct)
+                if AttachmentRule.ImageTypes.contains(ct) && sbirds.shared.ImageType.detect(data).forall(_ != ct)
                 then
                   err(ErrorCode.ImageTypeMismatch)
                 else store.saveAttachment(u.id, name, ct, data).flatMap(Created(_))
@@ -210,7 +210,7 @@ final class SessionRoutes(store: SessionStore,
           val image = AttachmentRule.ImageTypes.contains(ct)
           val disposition =
             if image then "inline"
-            else s"attachment; filename*=UTF-8''${java.net.URLEncoder.encode(name, "UTF-8").replace("+", "%20")}"
+            else sbirds.http.HttpParts.contentDisposition(name)
           IO.pure(Response[IO](Status.Ok).withBodyStream(fs2.Stream.emits(data)).putHeaders(
             headers.`Content-Type`(
               MediaType.parse(ct).toOption.filter(_ => image).getOrElse(MediaType.application.`octet-stream`)

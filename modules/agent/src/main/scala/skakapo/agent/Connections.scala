@@ -6,6 +6,7 @@ import cats.effect.implicits.*
 import org.http4s.*
 import org.http4s.client.Client
 import org.http4s.headers.Authorization
+import sbirds.auth.{OAuthToken, TokenCache}
 import sbirds.auth.Crypto
 import skakapo.auth.{SecretBox, SecretContext as Ctx}
 import sbirds.observe.Log

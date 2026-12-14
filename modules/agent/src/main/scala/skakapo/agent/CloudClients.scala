@@ -8,6 +8,7 @@ import io.circe.syntax.*
 import org.http4s.*
 import org.http4s.client.Client
 import org.typelevel.ci.CIString
+import sbirds.auth.{OAuthToken, TokenCache}
 import skakapo.shared.{CloudCredentialDto, CloudProvider}
 
 import java.nio.charset.StandardCharsets

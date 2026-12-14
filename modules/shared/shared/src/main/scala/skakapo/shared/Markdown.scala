@@ -11,8 +11,8 @@ import scala.collection.mutable
  */
 object Markdown {
 
-  def esc(s: String): String =
-    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+  /** HTML の記号を打ち消す（sbirds-lib の Html.escape. & < > " ' を文字参照に）. */
+  def esc(s: String): String = sbirds.shared.Html.escape(s)
 
   // ---------------------------------------------------------------- インライン
 

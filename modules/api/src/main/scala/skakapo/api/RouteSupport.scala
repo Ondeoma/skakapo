@@ -5,8 +5,7 @@ import org.http4s.*
 import org.http4s.headers.`WWW-Authenticate`
 import skakapo.core.ErrorCode
 import skakapo.db.*
-import sbirds.http.{Csrf, Errors, RouteHelpers}
-import sbirds.shared.AppError
+import sbirds.http.{Csrf, RouteHelpers}
 
 /**
  * *Routes に共通の補助（エラー応答・認証）. 本文・クエリ・パスの UUID は sbirds.http.RouteHelpers.
@@ -15,10 +14,6 @@ trait RouteSupport extends RouteHelpers {
   protected def sessions: SessionAuth
 
   protected def bodyInvalid: sbirds.shared.ErrorCode = ErrorCode.RequestBodyInvalid
-
-  /** エラーの応答（コード付きでログに出る）. detail を省くとコードの既定の文言. */
-  protected def err(code: ErrorCode, detail: String | Null = null): IO[Response[IO]] =
-    Errors.respond(AppError(code, Option(detail)))
 
   /** 画面からの更新の要求に付けるヘッダー. 他のサイトのフォームからは付けられない（CORS の事前確認が要る）ので CSRF を防げる. */
   private val csrf = Csrf.Policy.headerOnly("X-Skakapo")
@@ -69,7 +64,7 @@ trait RouteSupport extends RouteHelpers {
     else
       (if compose then sessions.forCompose(req) else sessions.fromRequest(req)).flatMap {
         // 操作したユーザーを、トレース（スパンの属性）とこの中のログに載せる
-        case Some(p) => sbirds.observe.Telemetry.withUser(p.user.id.toString, p.user.name)(f(p))
+        case Some(p) => withUser(p.user.id, p.user.name)(f(p))
         case None if bearer =>
           err(ErrorCode.ApiTokenInvalid).map(_.putHeaders(`WWW-Authenticate`(Challenge("Bearer", "skakapo"))))
         case None => err(ErrorCode.NotLoggedIn)

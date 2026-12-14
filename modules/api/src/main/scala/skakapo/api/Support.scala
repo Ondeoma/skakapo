@@ -1,7 +1,5 @@
 package skakapo.api
 
-import cats.effect.*
-import org.http4s.*
 import sbirds.http.RateLimitConfig
 import skakapo.db.*
 import skakapo.shared.*
@@ -25,15 +23,6 @@ final case class Principal(user: User, token: Option[(UUID, String)]) {
 
   /** 連携で発行した、文章の下書きにだけ使えるトークンか. */
   def composeOnly: Boolean = token.exists(_._2 == TokenScope.Compose)
-}
-
-/** 文字列の応答（JSON 以外. circe の EntityEncoder に取られないよう明示する）. */
-object TextResponse {
-  def apply(status: Status, body: String, media: MediaType = MediaType.text.plain): Response[IO] =
-    Response[IO](status).withEntity(body)(using EntityEncoder.stringEncoder).withContentType(headers.`Content-Type`(
-      media,
-      Charset.`UTF-8`
-    ))
 }
 
 /** 入力の確認. */

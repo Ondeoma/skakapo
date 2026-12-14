@@ -266,20 +266,8 @@ object Main extends IOApp.Simple {
    * 画像はアイコン（IdP の画像は外部の https）のため広めにする. ヘッダーのロゴは IdP（sruru）が配るので、
    * http の開発環境でも出るよう IdP のオリジンも足す. Service Worker・manifest は自分のサイトなので default-src で足りる.
    */
-  def spaCsp(indexHtml: String, rum: Option[String] = RumRoutes.origin, idp: Option[String] = None): String = {
-    val inline = Spa.inlineScriptHashes(indexHtml)
-    (List(
-      "default-src 'self'",
-      ("script-src 'self'" :: inline ++ rum.toList).mkString(" "),
-      "style-src 'self' 'unsafe-inline'",
-      ("img-src 'self' data: blob: https:" :: idp.toList).mkString(" "),
-      ("connect-src 'self'" :: rum.toList ++ sbirds.http.SecurityHeaders.ssoOrigin.toList).mkString(" "),
-      "object-src 'none'",
-      "base-uri 'self'",
-      "frame-ancestors 'none'",
-      "form-action 'self'"
-    )).mkString("; ")
-  }
+  def spaCsp(indexHtml: String, rum: Option[String] = RumRoutes.origin, idp: Option[String] = None): String =
+    Spa.pageCsp(indexHtml, rum, idp)
 
   /** IdP の issuer の URL のオリジン（例: http://localhost:8081）. */
   def idpOrigin(issuer: String): Option[String] = scala.util.Try(java.net.URI.create(issuer)).toOption
