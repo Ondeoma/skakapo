@@ -1417,7 +1417,7 @@ class FlowSpec extends munit.CatsEffectSuite {
     val users = new UserStore(xa)
     for {
       u <- users.upsert(s"oidc-${UUID.randomUUID()}", name, Some(s"${UUID.randomUUID()}@example.com"), None, false)
-      c <- new SessionAuth(users, apiCfg).issue(u, Some("id-token"))
+      c <- new SessionAuth(users, apiCfg).issue(u, Some("{}"))
       (tok, prefix) = skakapo.auth.ApiKeys.generate()
       _ <- users.createToken(u.id, "自動化", prefix, sbirds.auth.Crypto.sha256(tok), TokenScope.Write, None)
       (compose, cprefix) = skakapo.auth.ApiKeys.generate()
@@ -1430,6 +1430,43 @@ class FlowSpec extends munit.CatsEffectSuite {
         TokenScope.Compose
       )
     } yield (u, c.content, tok, compose)
+  }
+
+  /** 署名を確かめない読み取り用の JWT（ヘッダー・本文・偽の署名）. */
+  private def jwt(claims: Json): String = {
+    val b64 = (s: String) => java.util.Base64.getUrlEncoder.withoutPadding.encodeToString(s.getBytes("UTF-8"))
+    b64("""{"alg":"none"}""") + "." + b64(claims.noSpaces) + ".sig"
+  }
+
+  test("セッションには ID トークンを持たず、要る項目だけを持つ. 前の版が持った ID トークンからもアプリの一覧を読む") {
+    val xa = fixture().xa
+    val users = new UserStore(xa)
+    val claims = Json.obj(
+      "iss" -> "https://idp.example".asJson,
+      "aud" -> "skakapo".asJson,
+      "sub" -> "oidc-claims".asJson,
+      "email" -> "hanako@example.com".asJson,
+      "nonce" -> "n".asJson,
+      "sbirds_apps" -> Json.obj("stui" -> "チャット".asJson)
+    )
+    val stored = (c: String) =>
+      sql"select sso_claims from session where token_hash = ${sbirds.auth.Crypto.sha256(c)}".query[Option[String]]
+        .unique.transact(xa)
+    for {
+      u <- users.upsert(s"oidc-${UUID.randomUUID()}", "項目 花子", None, None, false)
+      res = sbirds.auth.LoginResult(sbirds.auth.Identity(u.sub, None, u.name, Nil), jwt(claims))
+      c <- new SessionAuth(users, apiCfg).issue(u, Some(res.sessionClaims)).map(_.content)
+      s <- stored(c)
+      kept = s.flatMap(parse(_).toOption).flatMap(_.asObject).map(_.keys.toSet).getOrElse(fail(s"$s"))
+      _ = assertEquals(kept, Set("iss", "aud", "sub", "sbirds_apps"))
+      me <- json(c, Method.GET, "/api/me").map(_.as[MeDto].toOption.get)
+      _ = assertEquals((me.appNames.get("stui"), me.appNames.get("_sso:sub")), (Some("チャット"), Some("oidc-claims")))
+      // 前の版（ID トークンそのもの）の値
+      _ <- sql"update session set sso_claims = ${jwt(claims)} where token_hash = ${sbirds.auth.Crypto.sha256(c)}"
+        .update.run.transact(xa)
+      me2 <- json(c, Method.GET, "/api/me").map(_.as[MeDto].toOption.get)
+      _ = assertEquals(me2.appNames.get("stui"), Some("チャット"))
+    } yield ()
   }
 
   /** 画面のセッション・API トークン・MCP・下書き用のトークンが、それぞれ断られるか（401 か）. */

@@ -88,7 +88,7 @@ final class AuthRoutes(oidc: Option[OidcClient], users: UserStore, val sessions:
         id.groups.take(100).map(_.take(200))
       ).flatMap { u =>
         if u.disabled then page(ErrorCode.UserDisabled)
-        else AuthRoutes.this.loggedIn(u, Some(res.idToken)).flatMap(c => AuthRoutes.this.redirect(back, Some(c)))
+        else AuthRoutes.this.loggedIn(u, Some(res.sessionClaims)).flatMap(c => AuthRoutes.this.redirect(back, Some(c)))
       }
     }
   }
@@ -97,8 +97,8 @@ final class AuthRoutes(oidc: Option[OidcClient], users: UserStore, val sessions:
     if !fromScreen(req) then err(ErrorCode.ScreenOnly)
     else
       sessions.revoke(req).flatMap {
-        (idToken, c) =>
-          OidcLoginFlow.logoutRedirect(oidc, idToken, cfg.publicUrl + "/", "/login?loggedOut=1").flatMap { to =>
+        c =>
+          OidcLoginFlow.logoutRedirect(oidc, cfg.publicUrl + "/", "/login?loggedOut=1").flatMap { to =>
             Ok(Json.obj("redirect" -> to.asJson)).map(_.addCookie(c))
           }
       }
@@ -213,9 +213,9 @@ final class AuthRoutes(oidc: Option[OidcClient], users: UserStore, val sessions:
   private def me(u: User): IO[Response[IO]] = users.find(u.id).flatMap(x => Ok(x.getOrElse(u).me))
 
   /** セッションを発行する. */
-  private def loggedIn(u: User, idToken: Option[String]): IO[ResponseCookie] =
-    sessions.issue(u, idToken) <*
-      sbirds.observe.Metrics.count("skakapo.logins", "via" -> idToken.fold("dev")(_ => "oidc"))
+  private def loggedIn(u: User, claims: Option[String]): IO[ResponseCookie] =
+    sessions.issue(u, claims) <*
+      sbirds.observe.Metrics.count("skakapo.logins", "via" -> claims.fold("dev")(_ => "oidc"))
 
   private def page(code: ErrorCode, detail: String | Null = null, logDetail: String = ""): IO[Response[IO]] =
     HtmlPage.error("ログインできませんでした", code, "/auth/login", "もう一度ログインする", detail, logDetail)
