@@ -76,7 +76,7 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case SecretCheckFailed extends ErrorCode("SKAKAPO-4012", 400, "秘密を確かめられませんでした")
   case PushServiceNotAllowed extends ErrorCode("SKAKAPO-5001", 400, "このプッシュのサービスには送れません")
   case PushSubscriptionInvalid extends ErrorCode("SKAKAPO-5002", 400, "購読の内容が正しくありません")
-  case PushDeviceLimit extends ErrorCode("SKAKAPO-5003", 400, "プッシュ通知を受け取る端末は20台までです。使わない端末を外してください")
+  // SKAKAPO-5003 は欠番（端末の数で断るのをやめ、古い端末から外すようにした）
   case TimeZoneInvalid extends ErrorCode("SKAKAPO-5101", 400, "タイムゾーンが正しくありません")
   case NameTooLong extends ErrorCode("SKAKAPO-5102", 400, "名前は100文字以内にしてください")
   case AvatarTooLarge extends ErrorCode("SKAKAPO-5103", 413, "画像は1MBまでにしてください")

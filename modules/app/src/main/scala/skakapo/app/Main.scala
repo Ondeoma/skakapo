@@ -107,7 +107,7 @@ object Main extends IOApp.Simple {
             )
         }))
         // プッシュ通知（PWA）: エージェントが返事をした・失敗した
-        pushStore = new PushStore(xa, keepOwner = true)
+        pushStore = new PushStore(xa, box)
         push <- Resource.eval(PushService.create(pushStore, http, cfg.api.publicUrl, "skakapo"))
         creditStore = new CreditStore(xa)
         credits = new Credits(creditStore, config)
