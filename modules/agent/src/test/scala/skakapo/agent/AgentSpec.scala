@@ -407,19 +407,19 @@ class AgentSpec extends CatsEffectSuite {
     assert(System.nanoTime() - t0 < 5_000_000_000L)
   }
 
-  test("Forgejo: API の場所はリポジトリのホストの /api/v1. プルリクエストは GitHub と同じ形で、token の方式で認証する") {
+  test("spiwakawaka: API はサーバーの /api. プルリクエスト・コメント・リポジトリの一覧を Bearer で呼ぶ") {
     import org.http4s.*
     assertEquals(
-      GitHosts.apiFor(skakapo.shared.GitProvider.Forgejo, "", "https://code.example.com/team/app.git"),
-      "https://code.example.com/api/v1"
+      GitHosts.apiFor(skakapo.shared.GitProvider.Spiwakawaka, "", "https://code.example.com/team/app.git"),
+      "https://code.example.com"
     )
     assertEquals(
       GitHosts.apiFor(
-        skakapo.shared.GitProvider.Forgejo,
-        "https://git.example.com/api/v1/",
+        skakapo.shared.GitProvider.Spiwakawaka,
+        "https://git.example.com/",
         "https://code.example.com/team/app"
       ),
-      "https://git.example.com/api/v1"
+      "https://git.example.com"
     )
     val seen = new java.util.concurrent.ConcurrentLinkedQueue[(String, String, String)]()
     val http = org.http4s.client.Client[IO] { req =>
@@ -429,26 +429,58 @@ class AgentSpec extends CatsEffectSuite {
           req.headers.get(org.typelevel.ci.CIString("Authorization")).map(_.head.value).getOrElse(""),
           b
         ))
-        Response[IO](
-          Status.Created
-        ).withEntity("""{"html_url":"https://code.example.com/team/app/pulls/3","number":3}""")
+        val path = req.uri.path.renderString
+        if path.endsWith("/pulls") then
+          Response[IO](Status.Created).withEntity("""{"pull":{"number":3},"repo":"team/app"}""")
+        else if path.endsWith("/9/comments") then Response[IO](Status.NotFound).withEntity("""{"message":"ない"}""")
+        else if path.endsWith("/comments") then Response[IO](Status.Created).withEntity("""{"id":"x"}""")
+        else
+          Response[IO](Status.Ok).withEntity(
+            """[{"name":"app","fullName":"team/app","cloneUrl":"https://code.example.com/team/app.git","defaultBranch":"develop","description":"説明","archived":false},
+              |{"name":"old","fullName":"team/old","cloneUrl":"https://code.example.com/team/old.git","defaultBranch":"main","description":"","archived":true}]""".stripMargin
+          )
       })
     }
-    val repo = RepositoryDto(UUID.randomUUID(), "app", "https://code.example.com/team/app", "main", "", "", "", true)
+    val repo =
+      RepositoryDto(UUID.randomUUID(), "app", "https://code.example.com/team/app.git", "main", "", "", "", true)
     val c = RepoCreds(
-      skakapo.shared.GitProvider.Forgejo,
-      "https://code.example.com/api/v1",
-      GitAuth("bot", "tok"),
+      skakapo.shared.GitProvider.Spiwakawaka,
+      "https://code.example.com",
+      GitAuth("x-access-token", "tok"),
       None,
       shared = true,
       "bot"
     )
-    new GitHosts(http).createPullRequest(c, repo, "直す", "本文", "skakapo/x", "main", draft = true).map { o =>
-      assert(!o.isError, o.text)
+    val hosts = new GitHosts(http)
+    for {
+      pr <- hosts.createPullRequest(c, repo, "直す", "本文", "skakapo/x", "main", draft = true)
+      cm <- hosts.comment(c, repo, 3, "見ました")
+      missing <- hosts.comment(c, repo, 9, "見ました")
+      list <- hosts.spiwakawakaRepos("https://code.example.com/", "tok")
+    } yield {
+      assert(!pr.isError, pr.text)
+      assert(pr.text.contains("https://code.example.com/team/app/pulls/3"), pr.text)
       val (line, auth, body) = seen.peek()
-      assertEquals(line, "POST https://code.example.com/api/v1/repos/team/app/pulls")
-      assertEquals(auth, "token tok")
-      assert(body.contains("\"WIP: 直す\"") && !body.contains("draft"), body)
+      assertEquals(line, "POST https://code.example.com/api/repos/team/app/pulls")
+      assertEquals(auth, "Bearer tok")
+      assert(
+        body.contains("\"sourceBranch\":\"skakapo/x\"") && body.contains("\"targetBranch\":\"main\"") &&
+          body.contains("\"draft\":true"),
+        body
+      )
+      assert(!cm.isError, cm.text)
+      assert(missing.isError && missing.text.contains("#9"), missing.text)
+      // アーカイブしたものは候補に出さない
+      assertEquals(
+        list,
+        Right(List(skakapo.shared.RemoteRepoDto(
+          "app",
+          "team/app",
+          "https://code.example.com/team/app.git",
+          "develop",
+          "説明"
+        )))
+      )
     }
   }
 

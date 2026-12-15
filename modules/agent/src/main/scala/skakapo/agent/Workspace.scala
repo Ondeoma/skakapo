@@ -88,9 +88,9 @@ final class Workspace(val root: Path, mirrors: Option[Mirrors] = None) {
     )
   }
 
-  /** CI の定義（変えると、リポジトリのシークレット付きで任意のコードが動く. Forgejo・Gitea の Actions と Woodpecker も含める）. */
+  /** CI の定義（変えると、リポジトリのシークレット付きで任意のコードが動く. spiwakawaka のワークフロー、Forgejo・Gitea の Actions と Woodpecker も含める）. */
   private val ciPaths =
-    "(?i)^(\\.github/workflows/|\\.github/actions/|\\.forgejo/workflows/|\\.forgejo/actions/|\\.gitea/workflows/|\\.gitea/actions/|\\.woodpecker/|\\.woodpecker\\.ya?ml$|bitbucket-pipelines\\.ya?ml$|\\.gitlab-ci\\.ya?ml$|\\.circleci/|Jenkinsfile$|azure-pipelines\\.ya?ml$|\\.buildkite/|\\.drone\\.ya?ml$)".r
+    "(?i)^(\\.github/workflows/|\\.github/actions/|\\.spiwakawaka/|\\.forgejo/workflows/|\\.forgejo/actions/|\\.gitea/workflows/|\\.gitea/actions/|\\.woodpecker/|\\.woodpecker\\.ya?ml$|bitbucket-pipelines\\.ya?ml$|\\.gitlab-ci\\.ya?ml$|\\.circleci/|Jenkinsfile$|azure-pipelines\\.ya?ml$|\\.buildkite/|\\.drone\\.ya?ml$)".r
 
   // ---------------------------------------------------------------- git
 

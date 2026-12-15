@@ -234,7 +234,7 @@ sbirds-deploy で構築したときは、両側の登録と skakapo のサービ
 ```
   skakapo の管理画面の「サービス」→ そのサービス →「エージェント専用アカウント」にキーを貼り付けて保存します。保存するときに MCP でツールの一覧を読み、つながることを確かめます。
   専用アカウントには、そのサービスで普通に権限を与えます（skea はプロジェクトのメンバー、skiwi はワークスペース・ページの共有、stui はチャンネルへの参加）。
-- **Git の共有アカウント**（開発者でない利用者の依頼でも push・プルリクエストを出すとき）: GitHub・Bitbucket・Forgejo などに skakapo 専用のユーザーを作り、対象のリポジトリへの書き込みの権限を与えます。
+- **Git の共有アカウント**（開発者でない利用者の依頼でも push・プルリクエストを出すとき）: GitHub・Bitbucket・spiwakawaka などに skakapo 専用のユーザーを作り、対象のリポジトリへの書き込みの権限を与えます。
   - GitHub: fine-grained personal access token（Contents・Pull requests の Read and write）。ユーザー名は空でよい。
   - Bitbucket: リポジトリのアクセストークン（ユーザー名は空。`x-token-auth` になる）か、app password（ユーザー名を入れる）。
   - **GitHub App**（個人のトークンを預けない方式. おすすめ）: GitHub App を作り（権限: Contents と Pull requests の Read and write）、
@@ -243,8 +243,9 @@ sbirds-deploy で構築したときは、両側の登録と skakapo のサービ
     コミットの作者を空にすると、App のボット（`<slug>[bot]`）になります。
   - **Bitbucket の OAuth コンシューマー**: ワークスペースの「OAuth consumers」で private consumer（権限: Repositories と Pull requests の Write）を作り、
     「認証の方式」で OAuth コンシューマーを選んで、キーとシークレットを入れます。client credentials で2時間のトークンを都度発行します。
-  - Forgejo: アクセストークン（repository の読み書き）。ユーザー名は必須（そのアカウントのユーザー名）。API の URL は空ならリポジトリのホストの `/api/v1`。
-    下書きのプルリクエストは、題名の先頭を `WIP:` にします。
+  - **spiwakawaka**: ホストに spiwakawaka を選び、spiwakawaka の URL（例 `https://git.example.com`）と、専用のユーザーの書き込みのアクセストークンを入れます（ユーザー名は要りません）。
+    そのユーザーを、使うリポジトリ（か名前空間）の「書き込み」のメンバーにしておきます。
+    リポジトリを追加するとき、名義にこのアカウントを選ぶと、そのトークンで見られるリポジトリが一覧に出て、選ぶだけで名前・URL・ブランチ・説明が埋まります。
   - 管理画面の「リポジトリ」の「Git の共有アカウント」に登録し、各リポジトリの「push・プルリクエストの名義」で選びます。
   - トークンに Workflows や管理の権限は与えないでください。また、`skakapo/**` のブランチの CI にはシークレットを渡さない設定にしてください（設計書の「運用の前提」）。
 - **skakapo の観測**: 上の `OTEL_*`・`SKORIMAKO_RUM_*` を設定します。

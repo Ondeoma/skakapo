@@ -120,6 +120,8 @@ object Api extends sbirds.web.ApiBase {
   def saveGitAccount(id: Option[UUID], r: GitAccountReq): Future[GitAccountDto] =
     upsert[GitAccountDto]("/api/admin/git-accounts", id, r.asJson)
   def deleteGitAccount(id: UUID): Future[Unit] = delete(s"/api/admin/git-accounts/$id")
+  def gitAccountRepos(id: UUID): Future[List[RemoteRepoDto]] =
+    get[List[RemoteRepoDto]](s"/api/admin/git-accounts/$id/repos")
   def adminRequestTypes(): Future[List[RequestTypeDto]] = get[List[RequestTypeDto]]("/api/admin/request-types")
   def saveRequestType(id: Option[UUID], r: RequestTypeReq): Future[RequestTypeDto] =
     upsert[RequestTypeDto]("/api/admin/request-types", id, r.asJson)

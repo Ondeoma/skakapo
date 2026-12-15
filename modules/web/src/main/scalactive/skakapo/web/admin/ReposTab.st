@@ -4,6 +4,7 @@ import skakapo.web.parts.*
 import skakapo.shared.*
 
 import java.util.UUID
+import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 
 // リポジトリ: エージェントが取り出して調べ・直し・プルリクエストを出せるもの. どのサービスのコードか・作業の決まり（ビルド・テストの方法など）
 case class Edit(id: Option[UUID], name: RV[String], url: RV[String], branch: RV[String], service: RV[String], description: RV[String],
@@ -13,8 +14,10 @@ case class Edit(id: Option[UUID], name: RV[String], url: RV[String], branch: RV[
 case class AccountEdit(id: Option[UUID], name: RV[String], provider: RV[String], apiUrl: RV[String], username: RV[String], token: RV[String],
                        hasToken: Boolean, authorName: RV[String], authorEmail: RV[String], authKind: RV[String], appId: RV[String], installationId: RV[String])
 
+// remote: 選んだ共有アカウント（spiwakawaka）で見られるリポジトリ. 選ぶと名前・URL・ブランチ・説明を埋める
 case class State(list: RV[List[RepositoryDto]] = RV(Nil), services: RV[List[ServiceDto]] = RV(Nil), edit: RV[Option[Edit]] = RV(None),
-                 error: RV[String] = RV(""), accounts: RV[List[GitAccountDto]] = RV(Nil), accountEdit: RV[Option[AccountEdit]] = RV(None))
+                 error: RV[String] = RV(""), accounts: RV[List[GitAccountDto]] = RV(Nil), accountEdit: RV[Option[AccountEdit]] = RV(None),
+                 remote: RV[List[RemoteRepoDto]] = RV(Nil), remoteMsg: RV[String] = RV(""))
 
 def initState() = State()
 
@@ -30,10 +33,38 @@ def load(s: State): Unit = {
 
 def open(s: State, x: Option[RepositoryDto]): Unit = {
   s.error := ""
+  s.remote := Nil
+  s.remoteMsg := ""
   s.edit := Some(x.fold(Edit(None, RV(""), RV("https://github.com/"), RV("main"), RV(""), RV(""), RV(""), RV(true), RV("")))(r =>
     Edit(Some(r.id), RV(r.name), RV(r.url), RV(r.defaultBranch), RV(r.serviceKey), RV(r.description), RV(r.notes), RV(r.enabled),
       RV(r.accountId.fold("")(_.toString)))))
 }
+
+/** 名義（共有アカウント）を選ぶ. spiwakawaka なら、そのトークンで見られるリポジトリを候補に出す（新しく追加するときだけ）. */
+def pickAccount(s: State, e: Edit, v: String): Unit = {
+  e.account := v
+  s.remote := Nil
+  s.remoteMsg := ""
+  s.accounts.v.find(_.id.toString == v).filter(a => e.id.isEmpty && GitProvider.listsRepos(a.provider)).foreach { a =>
+    s.remoteMsg := "リポジトリの一覧を読み込んでいます…"
+    Api.gitAccountRepos(a.id).onComplete {
+      case scala.util.Success(xs) =>
+        val used = s.list.v.map(_.url).toSet
+        s.remote := xs.filterNot(r => used(r.url))
+        s.remoteMsg := (if (xs.isEmpty) "このアカウントで見られるリポジトリがありません" else "")
+      case scala.util.Failure(err) => s.remoteMsg := err.getMessage
+    }
+  }
+}
+
+/** 候補のリポジトリを選ぶと、名前・URL・既定のブランチ・説明を埋める. */
+def pickRemote(s: State, e: Edit, full: String): Unit =
+  s.remote.v.find(_.fullName == full).foreach { r =>
+    e.name := r.name
+    e.url := r.url
+    e.branch := r.defaultBranch
+    if (e.description.v.trim.isEmpty) e.description := r.description
+  }
 
 def save(s: State, e: Edit): Unit =
   Store.saved(Api.saveRepository(e.id, RepositoryReq(e.name.v.trim, e.url.v.trim, e.branch.v.trim, e.service.v.trim, e.description.v, e.notes.v, e.enabled.v,
@@ -80,8 +111,14 @@ def accountName(s: State, id: Option[UUID]): String =
 
 def userHint(p: String): String =
   if (p == GitProvider.Bitbucket) "空ならアクセストークン（x-token-auth）。app password ならユーザー名"
-  else if (GitProvider.needsUser(p)) "そのアカウントのユーザー名（必須）"
   else s"空なら ${GitProvider.defaultUser(p)}（トークンだけで認証）"
+
+def apiLabel(p: String): String =
+  if (GitProvider.needsApi(p)) s"${GitProvider.label(p)} の URL（必須）"
+  else "API の URL（空なら既定。GitHub Enterprise・Bitbucket Server などのときだけ入れる）"
+def tokenHint(p: String): String =
+  if (p == GitProvider.Spiwakawaka) "spiwakawaka の「アクセストークン」で、書き込みのトークンを作ります。そのユーザーを、使うリポジトリ（か名前空間）の「書き込み」のメンバーにしておきます。"
+  else ""
 
 def accountEdits(s: State) = s.accountEdit.mapC(_.toList)
 def edits(s: State) = s.edit.mapC(_.toList)
@@ -146,13 +183,14 @@ def serviceKeys(s: State) = s.services.mapC(_.map(_.key))
           <select v-model="e.provider">
             <option v-for="p in GitProvider.all" :value="p">{{ GitProvider.label(p) }}</option></select></label>
       </div>
-      <label class="field"><span>API の URL（空なら既定。GitHub Enterprise・Bitbucket Server などのときだけ入れる。Forgejo はリポジトリのホストの /api/v1）</span>
-        <input type="url" v-model="e.apiUrl" :placeholder="GitProvider.defaultApiHint(e.provider.v)"></label>
+      <label class="field"><span>{{ e.provider.mapC(apiLabel) }}</span>
+        <input type="url" v-model="e.apiUrl" :placeholder="e.provider.mapC(GitProvider.defaultApiHint)" :required="e.provider.mapC(GitProvider.needsApi)"></label>
+      <p v-if="e.provider.mapC(p => tokenHint(p).nonEmpty)" class="small muted">{{ e.provider.mapC(tokenHint) }}</p>
       <label class="field"><span>認証の方式</span>
         <select v-model="e.authKind"><option v-for="k in kinds(e)" :value="k">{{ GitAuthKind.label(k) }}</option></select></label>
       <template v-if="isKind(e, GitAuthKind.Token)">
         <div class="row">
-          <label class="field grow"><span>ユーザー名（{{ userHint(e.provider.v) }}）</span><input type="text" v-model="e.username" autocomplete="off"></label>
+          <label v-if="e.provider.mapC(GitProvider.asksUser)" class="field grow"><span>ユーザー名（{{ e.provider.mapC(userHint) }}）</span><input type="text" v-model="e.username" autocomplete="off"></label>
           <label class="field grow"><span>{{ secretLabel(e) }}</span>
             <input type="password" v-model="e.token" autocomplete="new-password" :required="!e.hasToken"></label>
         </div>
@@ -187,6 +225,13 @@ def serviceKeys(s: State) = s.services.mapC(_.map(_.key))
   <Modal v-for="e in edits(s)" :onClose="_ => s.edit := None" :wide="true">
     <h2>{{ if (e.id.isDefined) "リポジトリの編集" else "リポジトリを追加" }}</h2>
     <form @submit.prevent="save(s, e)">
+      <label class="field"><span>push・プルリクエストの名義</span>
+        <select :value="e.account.v" @change="pickAccount(s, e, Dom.value(event))"><option value="">利用者の GitHub との連携（開発者向け）</option>
+          <option v-for="a in s.accounts" :value="a.id.toString" :selected="e.account.v == a.id.toString">共有アカウント: {{ a.name }}（{{ GitProvider.label(a.provider) }}）</option></select></label>
+      <label v-if="s.remote.mapC(_.nonEmpty)" class="field"><span>リポジトリを選ぶ（名前・URL・ブランチ・説明を埋めます）</span>
+        <select @change="pickRemote(s, e, Dom.value(event))"><option value="">選んでください</option>
+          <option v-for="r in s.remote" :value="r.fullName">{{ r.fullName }}</option></select></label>
+      <p v-if="s.remoteMsg.mapC(_.nonEmpty)" class="small muted">{{ s.remoteMsg }}</p>
       <div class="row">
         <label class="field"><span>名前（エージェントが指す名前）</span><input type="text" v-model="e.name" placeholder="skea" required></label>
         <label class="field grow"><span>URL（https）</span><input type="url" v-model="e.url" placeholder="https://github.com/owner/repo" required></label>
@@ -197,9 +242,6 @@ def serviceKeys(s: State) = s.services.mapC(_.map(_.key))
           <input type="text" v-model="e.service" list="svc-keys"></label>
         <datalist id="svc-keys"><option v-for="k in serviceKeys(s)" :value="k"></option></datalist>
       </div>
-      <label class="field"><span>push・プルリクエストの名義</span>
-        <select v-model="e.account"><option value="">利用者の GitHub との連携（開発者向け）</option>
-          <option v-for="a in s.accounts" :value="a.id.toString">共有アカウント: {{ a.name }}</option></select></label>
       <label class="field"><span>説明</span><textarea v-model="e.description" rows="2"></textarea></label>
       <label class="field"><span>作業の決まり（ビルド・テストの方法、ブランチやコミットの決まり、触ってはいけない場所など）</span><textarea v-model="e.notes" rows="6"></textarea></label>
       <label class="row"><input type="checkbox" v-model="e.enabled"> 有効</label>

@@ -186,8 +186,9 @@
     - トークンは `GitApps` が (アカウント, リポジトリ) ごとに覚え、期限の5分前に発行し直す。`RepoCreds.renew` で、ツールが使う直前に取り直す（1時間を超える実行でも切れない）。
     - 保存するときに鍵・シークレットで認証できるか確かめる（GitHub App は `GET /app`）。保存したら覚えたトークンを捨てる。
   - なければ、利用者が連携した GitHub のトークンを、連携した GitHub と同じホストのリポジトリにだけ使う。
-  - プルリクエストとコメントは `GitHosts` が、ホストの種類（GitHub・Bitbucket・Forgejo）ごとの API で出す。「そのほか」は push だけ。
-    Forgejo は GitHub と同じパス（`/repos/{owner}/{repo}/pulls`・`/issues/{n}/comments`）で、認証は `Authorization: token …`、下書きは題名の `WIP:`。
+  - プルリクエストとコメントは `GitHosts` が、ホストの種類（GitHub・Bitbucket・spiwakawaka）ごとの API で出す。「そのほか」は push だけ。
+    spiwakawaka は共有アカウントに入れたサーバーの URL の `/api/repos/{名前空間}/{リポジトリ}/pulls`・`/pulls/{n}/comments` を、`Authorization: Bearer …` で呼ぶ。
+    リポジトリを追加するときの候補は、同じトークンで `/api/repos` から取る（アーカイブしたもの・登録済みのものは除く）。
     API の場所は空ならリポジトリのホストの `/api/v1`（`GitHosts.apiFor`）。
 - 作業場所の中のパスは、`.git`（大文字小文字を問わない）と、途中のシンボリックリンクを断る。ファイルの一覧はリンクをたどらない。
 - push は `skakapo/` で始まるブランチだけ（既定のブランチには push しない）。
@@ -212,7 +213,7 @@
   - 起動のときに、前の形（v1）や前の鍵（`APP_SECRET_PREVIOUS`）の値を今の鍵の v2 に書き直す（`SecretRewrap`。`job_lock` で 1 台だけ。列は `SecretColumns`）。
 - 秘密を保存する前に、実際に認証できるか確かめる（覚えたトークンは使わずに発行し直す）。保存・削除したら、覚えたトークンとツールの一覧を捨てる。
 - 送り先を変えたときは秘密を入れ直さないと保存できない（共有アカウントの API の URL・ホストの種類、サービスの MCP・トークンの URL）。
-  リポジトリは、共有アカウントのホスト（github.com・GitHub Enterprise・bitbucket.org・Forgejo の API の URL のホスト）と同じホストのときだけ結び付けられる。
+  リポジトリは、共有アカウントのホスト（github.com・GitHub Enterprise・bitbucket.org・spiwakawaka の URL のホスト）と同じホストのときだけ結び付けられる。
   サービスの送り先のホストが変わったら、利用者の連携を全員分外す（利用者のトークンを新しい送り先へ送らない）。
 - API トークン（MCP を含む）から入れた実行（`run.via_token`）には、管理者だけのクラウドの資格情報を渡さない（管理の API と同じ扱い）。
 - フォームの入力を依頼の種類の手順（`{{form.<項目>}}`）に差し込むときは、1行・200文字までにして「」で囲む（手順を書き換えさせない）。
@@ -234,7 +235,7 @@
   グローバルの設定・git-lfs・credential helper・フック・fsmonitor は使わず、`safe.bareRepository=explicit`・`http.followRedirects=false`。
 - 認証のヘッダーは `http.<リポジトリのホスト>/.extraHeader` として、そのホストにだけ送る。push の宛先は登録した URL。
 - push は `skakapo/` で始まるブランチだけ。プルリクエストも `skakapo/` で始まるブランチからだけ出す。GitHub のコメントは、プルリクエストであることを確かめてから書く。
-- CI の定義（`.github/workflows/`・`.forgejo/workflows/`・`.gitea/workflows/`・`.woodpecker/`・`bitbucket-pipelines.yml` など）を変えるコミットは断る（`git diff --cached --name-only -z --no-renames` で、大文字小文字を問わず確かめる）。
+- CI の定義（`.github/workflows/`・`.spiwakawaka/`・`.forgejo/workflows/`・`.gitea/workflows/`・`.woodpecker/`・`bitbucket-pipelines.yml` など）を変えるコミットは断る（`git diff --cached --name-only -z --no-renames` で、大文字小文字を問わず確かめる）。
 - 共有アカウントのときは、コミット（`Requested-by:`）とプルリクエスト・コメントの本文に依頼者を書き添える。
 - `search_code` の正規表現は、照合の途中でも20秒の期限で止める。git のコマンドには時間切れを付ける。
 
@@ -260,10 +261,10 @@
 - クラウドの API には、リソースのポリシーで他のアカウントのリソースへ送れるものがある（AWS の SQS・SNS・EventBridge・Lambda・Kinesis、
   Azure の他のストレージアカウント・Key Vault、Google Cloud の他のプロジェクトの Cloud Storage・Pub/Sub など）。持ち出しを防ぐには、
   AWS は IAM・SCP に `aws:ResourceAccount` の条件を付け、Azure・Google Cloud は書き込みの権限を必要な範囲に絞る（組織のポリシー・VPC Service Controls など）。
-- 共有アカウントの種類が「そのほか」、または API の URL のない Forgejo のときは、結び付けるリポジトリのホストを確かめられない。
+- 共有アカウントの種類が「そのほか」のときは、結び付けるリポジトリのホストを確かめられない。
 - CI の定義そのものの変更は断るが、CI が動かすコード（テスト・ビルドの設定・スクリプト）は書き換えられる。
   Git のホスト側で、`skakapo/**` のブランチの CI にシークレットを渡さない（GitHub なら environment の保護・シークレットを保護したブランチに限る、
-  Bitbucket なら secured な変数を保護したブランチに限る、Forgejo・Gitea なら Actions のシークレットを保護したブランチに限るか、
+  Bitbucket なら secured な変数を保護したブランチに限る、spiwakawaka・Forgejo・Gitea なら CI のシークレットを保護したブランチに限るか、
   `skakapo/**` への push で動くワークフローを置かない）。
 - 共有アカウントのトークンには、対象のリポジトリの Contents・Pull requests の書き込みだけを与える（Workflows・管理の権限は与えない）。
 

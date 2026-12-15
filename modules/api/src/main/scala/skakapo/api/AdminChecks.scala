@@ -140,9 +140,9 @@ final class AdminChecks(dev: Boolean) {
         "ユーザー名に空白や : は使えません"
       )
       _ <- Either.cond(
-        !GitProvider.needsUser(r.provider) || r.username.trim.nonEmpty,
+        !GitProvider.needsApi(r.provider) || api.nonEmpty,
         (),
-        s"${GitProvider.label(r.provider)} はユーザー名を入れてください"
+        s"${GitProvider.label(r.provider)} はサーバーの URL を入れてください"
       )
       _ <- Either.cond(
         GitAuthKind.forProvider(r.provider).contains(r.authKind),

@@ -361,14 +361,17 @@ object GitProvider {
   val Github = "github"
   val Bitbucket = "bitbucket"
 
-  /** Forgejo（Gitea 互換の API. /api/v1）. サーバーごとに場所が違うので、API の URL の既定はリポジトリのホストから作る */
-  val Forgejo = "forgejo"
+  /**
+   * spiwakawaka（sBirds の Git のホスティング）. サーバーごとに場所が違うので、共有アカウントにその URL を入れる（API はその /api）.
+   * git の認証はトークンだけ（ユーザー名は何でもよい）. 共有アカウントのトークンで、リポジトリの一覧から登録できる
+   */
+  val Spiwakawaka = "spiwakawaka"
   val Other = "other"
-  val all: List[String] = List(Github, Bitbucket, Forgejo, Other)
+  val all: List[String] = List(Github, Bitbucket, Spiwakawaka, Other)
   def label(p: String): String = p match {
     case Github => "GitHub"
     case Bitbucket => "Bitbucket"
-    case Forgejo => "Forgejo"
+    case Spiwakawaka => "spiwakawaka"
     case _ => "そのほか（push だけ）"
   }
   def defaultApi(p: String): String = p match {
@@ -378,17 +381,22 @@ object GitProvider {
   }
 
   /** API の URL の説明（空のときに何を使うか）. */
-  def defaultApiHint(p: String): String = if (p == Forgejo) "リポジトリのホストの /api/v1" else defaultApi(p)
+  def defaultApiHint(p: String): String = if (p == Spiwakawaka) "https://git.example.com" else defaultApi(p)
 
-  /** git の HTTP 認証のユーザー名の既定（トークンだけで認証するとき）. Forgejo はアカウントのユーザー名が要る（既定なし）. */
+  /** API の URL（spiwakawaka はサーバーの URL）を必ず入れるホスト. */
+  def needsApi(p: String): Boolean = p == Spiwakawaka
+
+  /** 共有アカウントのトークンで、リポジトリの一覧を取って登録できるホスト. */
+  def listsRepos(p: String): Boolean = p == Spiwakawaka
+
+  /** git の HTTP 認証のユーザー名の既定（トークンだけで認証するとき）. */
   def defaultUser(p: String): String = p match {
     case Bitbucket => "x-token-auth"
-    case Forgejo => ""
     case _ => "x-access-token"
   }
 
-  /** git の HTTP 認証のユーザー名を必ず入れるホスト. */
-  def needsUser(p: String): Boolean = p == Forgejo
+  /** git の HTTP 認証のユーザー名を入れる欄を出すホスト（spiwakawaka はトークンだけで足りる）. */
+  def asksUser(p: String): Boolean = p != Spiwakawaka
 }
 
 /** クラウドの種類と、資格情報の項目（config は秘密でない値、secrets は秘密の値）. */
@@ -558,6 +566,10 @@ object GitAuthKind {
 }
 
 /** Git の共有アカウント（秘密は返さない. hasToken だけ）. */
+/** 共有アカウントのホストにあるリポジトリ（登録の候補. url は clone の URL）. */
+final case class RemoteRepoDto(name: String, fullName: String, url: String, defaultBranch: String, description: String)
+  derives Encoder.AsObject, Decoder
+
 final case class GitAccountDto(id: UUID,
                                name: String,
                                provider: String,

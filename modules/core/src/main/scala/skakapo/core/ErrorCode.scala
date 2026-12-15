@@ -74,6 +74,8 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case RepositoryNotFound extends ErrorCode("SKAKAPO-4010", 404, "リポジトリが見つかりません")
   case RequestTypeNotFound extends ErrorCode("SKAKAPO-4011", 404, "依頼の種類が見つかりません")
   case SecretCheckFailed extends ErrorCode("SKAKAPO-4012", 400, "秘密を確かめられませんでした")
+  case GitAccountReposUnsupported extends ErrorCode("SKAKAPO-4014", 400, "このホストの共有アカウントからは、リポジトリの一覧を取れません")
+  case GitAccountReposFailed extends ErrorCode("SKAKAPO-4015", 502, "リポジトリの一覧を取れませんでした")
   case PushServiceNotAllowed extends ErrorCode("SKAKAPO-5001", 400, "このプッシュのサービスには送れません")
   case PushSubscriptionInvalid extends ErrorCode("SKAKAPO-5002", 400, "購読の内容が正しくありません")
   // SKAKAPO-5003 は欠番（端末の数で断るのをやめ、古い端末から外すようにした）

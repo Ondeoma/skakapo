@@ -30,6 +30,7 @@ final class AdminRepoRoutes(config: ConfigStore,
     case req @ POST -> Root / "api" / "admin" / "git-accounts" => postAdminGitAccounts(req)
     case req @ PUT -> Root / "api" / "admin" / "git-accounts" / UuidVar(id) => putAdminGitAccount(req, id)
     case req @ DELETE -> Root / "api" / "admin" / "git-accounts" / UuidVar(id) => deleteAdminGitAccount(req, id)
+    case req @ GET -> Root / "api" / "admin" / "git-accounts" / UuidVar(id) / "repos" => getGitAccountRepos(req, id)
     case req @ DELETE -> Root / "api" / "admin" / "repositories" / UuidVar(id) => deleteAdminRepository(req, id)
   }
 
@@ -114,6 +115,25 @@ final class AdminRepoRoutes(config: ConfigStore,
       }
     }
 
+  /** 共有アカウントのトークンで見られるリポジトリ（spiwakawaka. 登録の候補）. トークンはこのアカウントのホストにだけ送る. */
+  private def getGitAccountRepos(req: Request[IO], id: UUID): IO[Response[IO]] =
+    admin(req)(_ =>
+      config.gitAccountWithToken(id).flatMap {
+        case None => err(ErrorCode.GitAccountNotFound)
+        case Some((a, _)) if !GitProvider.listsRepos(a.provider) || accountHost(a).isEmpty =>
+          err(ErrorCode.GitAccountReposUnsupported)
+        case Some((a, enc)) =>
+          box.flatMap(_.decrypt(enc, SecretContext.gitAccount(a.id))) match {
+            case None => err(ErrorCode.SecretCheckFailed)
+            case Some(token) =>
+              hosts.spiwakawakaRepos(a.apiUrl, token).flatMap {
+                case Right(xs) => Ok(xs)
+                case Left(m) => err(ErrorCode.GitAccountReposFailed, m)
+              }
+          }
+      }
+    )
+
   /** リポジトリの確認（結び付ける共有アカウントがあること）. */
   private def validRepo(r: RepositoryReq)(f: RepositoryReq => IO[Response[IO]]): IO[Response[IO]] =
     valid(checkRepo(r))(x =>
@@ -129,14 +149,14 @@ final class AdminRepoRoutes(config: ConfigStore,
       )
     )
 
-  /** 共有アカウントの秘密を送ってよい git のホスト（None は決まらない: そのほか・API の URL のない Forgejo）. */
+  /** 共有アカウントの秘密を送ってよい git のホスト（None は決まらない: そのほか）. */
   private def accountHost(a: GitAccountDto): Option[String] = {
     val api = skakapo.agent.GitAuth.origin(a.apiUrl)
     a.provider match {
       case GitProvider.Github => Some(api.filter(_ != "https://api.github.com").getOrElse("https://github.com"))
       case GitProvider.Bitbucket =>
         Some(api.filter(_ != "https://api.bitbucket.org").getOrElse("https://bitbucket.org"))
-      case GitProvider.Forgejo => api
+      case GitProvider.Spiwakawaka => api
       case _ => None
     }
   }

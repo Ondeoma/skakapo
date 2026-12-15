@@ -1,6 +1,7 @@
 package skakapo.agent
 
 import cats.effect.*
+import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
 import org.http4s.*
@@ -11,13 +12,13 @@ import skakapo.shared.RepositoryDto
 
 import scala.concurrent.duration.*
 
-/** Git のホストの API（プルリクエストとコメント）. GitHub（GitHub Enterprise）・Bitbucket Cloud・Forgejo. */
+/** Git のホストの API（プルリクエストとコメント）. GitHub（GitHub Enterprise）・Bitbucket Cloud・spiwakawaka. */
 object GitHosts {
 
-  /** 共有アカウントの API の場所（空なら既定. Forgejo はリポジトリのホストの /api/v1）. */
+  /** 共有アカウントの API の場所（空なら既定. spiwakawaka はサーバーの URL で、空ならリポジトリのホスト）. */
   def apiFor(provider: String, apiUrl: String, repoUrl: String): String =
     if apiUrl.nonEmpty then apiUrl.stripSuffix("/")
-    else if provider == skakapo.shared.GitProvider.Forgejo then GitAuth.origin(repoUrl).fold("")(_ + "/api/v1")
+    else if provider == skakapo.shared.GitProvider.Spiwakawaka then GitAuth.origin(repoUrl).getOrElse("")
     else skakapo.shared.GitProvider.defaultApi(provider)
 }
 
@@ -45,9 +46,6 @@ final class GitHosts(http: Client[IO], notice: CacheNotice = CacheNotice.none) {
       // Bitbucket: アクセストークン（x-token-auth）は Bearer、app password は Basic（ユーザー名:パスワード）
       case skakapo.shared.GitProvider.Bitbucket if c.auth.username != "x-token-auth" =>
         Authorization(BasicCredentials(c.auth.username, c.auth.secret))
-      // Forgejo（Gitea 互換）のアクセストークンは「token」の方式
-      case skakapo.shared.GitProvider.Forgejo =>
-        Authorization(Credentials.Token(org.typelevel.ci.CIString("token"), c.auth.secret))
       case _ => Authorization(Credentials.Token(AuthScheme.Bearer, c.auth.secret))
     }
     send(method, url, auth, c.provider == skakapo.shared.GitProvider.Github, body)
@@ -93,20 +91,18 @@ final class GitHosts(http: Client[IO], notice: CacheNotice = CacheNotice.none) {
     withRepo(repo) {
       (o, r) =>
         c.provider match {
-          // Forgejo の API は GitHub と同じ形. 下書きの項目はないので、題名の先頭を WIP: にする
-          case skakapo.shared.GitProvider.Github | skakapo.shared.GitProvider.Forgejo =>
-            val forgejo = c.provider == skakapo.shared.GitProvider.Forgejo
-            val t = if forgejo && draft then s"WIP: $title" else title
+          case skakapo.shared.GitProvider.Github =>
             call(
               c,
               Method.POST,
               s"${c.apiBase}/repos/$o/$r/pulls",
               Json.obj(
-                "title" -> t.asJson,
+                "title" -> title.asJson,
                 "body" -> body.asJson,
                 "head" -> head.asJson,
-                "base" -> base.asJson
-              ).deepMerge(if forgejo then Json.obj() else Json.obj("draft" -> draft.asJson))
+                "base" -> base.asJson,
+                "draft" -> draft.asJson
+              )
             ).map {
               (st, j) =>
                 if st.isSuccess then
@@ -135,6 +131,24 @@ final class GitHosts(http: Client[IO], notice: CacheNotice = CacheNotice.none) {
                   )
                 else Out.err(s"プルリクエストを出せませんでした（${st.code}）: ${message(j)}")
             }
+          case skakapo.shared.GitProvider.Spiwakawaka =>
+            call(
+              c,
+              Method.POST,
+              s"${c.apiBase}/api/repos/$o/$r/pulls",
+              Json.obj(
+                "title" -> title.asJson,
+                "body" -> body.asJson,
+                "sourceBranch" -> head.asJson,
+                "targetBranch" -> base.asJson,
+                "draft" -> draft.asJson
+              )
+            ).map {
+              (st, j) =>
+                val n = j.hcursor.downField("pull").get[Int]("number").getOrElse(0)
+                if st.isSuccess then Out(s"プルリクエストを出しました: ${c.apiBase}/$o/$r/pulls/$n（#$n）")
+                else Out.err(s"プルリクエストを出せませんでした（${st.code}）: ${message(j)}")
+            }
           case _ => IO.pure(Out.err("このリポジトリのホストでは、プルリクエストを出せません（push までです）"))
         }
     }
@@ -143,7 +157,7 @@ final class GitHosts(http: Client[IO], notice: CacheNotice = CacheNotice.none) {
     withRepo(repo) {
       (o, r) =>
         c.provider match {
-          case skakapo.shared.GitProvider.Github | skakapo.shared.GitProvider.Forgejo =>
+          case skakapo.shared.GitProvider.Github =>
             // issues の API はプルリクエストでない issue にも書けるので、先にプルリクエストであることを確かめる
             call(c, Method.GET, s"${c.apiBase}/repos/$o/$r/pulls/$number").flatMap {
               (pst, _) =>
@@ -172,7 +186,48 @@ final class GitHosts(http: Client[IO], notice: CacheNotice = CacheNotice.none) {
                   Out(s"コメントしました: ${j.hcursor.downField("links").downField("html").get[String]("href").getOrElse("")}")
                 else Out.err(s"コメントできませんでした（${st.code}）: ${message(j)}")
             }
+          case skakapo.shared.GitProvider.Spiwakawaka =>
+            call(
+              c,
+              Method.POST,
+              s"${c.apiBase}/api/repos/$o/$r/pulls/$number/comments",
+              Json.obj("body" -> body.asJson)
+            ).map {
+              (st, j) =>
+                if st.isSuccess then Out(s"コメントしました: ${c.apiBase}/$o/$r/pulls/$number")
+                else if st == Status.NotFound then Out.err(s"プルリクエスト #$number が見つかりません（404）")
+                else Out.err(s"コメントできませんでした（${st.code}）: ${message(j)}")
+            }
           case _ => IO.pure(Out.err("このリポジトリのホストでは、プルリクエストにコメントできません"))
         }
     }
+
+  /** spiwakawaka で、トークンの持ち主が見られるリポジトリ（共有アカウントから登録するときの候補. アーカイブしたものは除く）. */
+  def spiwakawakaRepos(base: String, token: String): IO[Either[String, List[skakapo.shared.RemoteRepoDto]]] =
+    send(
+      Method.GET,
+      s"${base.stripSuffix("/")}/api/repos?limit=1000",
+      Authorization(Credentials.Token(AuthScheme.Bearer, token)),
+      false
+    )
+      .map {
+        (st, j) =>
+          if !st.isSuccess then Left(s"リポジトリの一覧を取れませんでした（${st.code}）: ${message(j)}")
+          else
+            Right(j.asArray.getOrElse(Vector.empty).toList.flatMap { r =>
+              val h = r.hcursor
+              Option.when(!h.get[Boolean]("archived").getOrElse(false))(()).flatMap(_ =>
+                (h.get[String]("name"), h.get[String]("fullName"), h.get[String]("cloneUrl")).mapN((n, f, u) =>
+                  skakapo.shared.RemoteRepoDto(
+                    n,
+                    f,
+                    u,
+                    h.get[String]("defaultBranch").getOrElse("main"),
+                    h.get[String]("description").getOrElse("")
+                  )
+                ).toOption
+              )
+            })
+      }
+      .handleError(e => Left(s"リポジトリの一覧を取れませんでした: ${e.getMessage}"))
 }

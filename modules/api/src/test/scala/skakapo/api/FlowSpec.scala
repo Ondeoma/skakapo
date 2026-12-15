@@ -630,7 +630,7 @@ class FlowSpec extends munit.CatsEffectSuite {
         admin,
         Method.POST,
         "/api/admin/git-accounts",
-        Some(GitAccountReq("内部", GitProvider.Forgejo, "https://0.0.0.0", "bot", Some("t")).asJson),
+        Some(GitAccountReq("内部", GitProvider.Spiwakawaka, "https://0.0.0.0", "", Some("t")).asJson),
         Status.BadRequest
       )
     } yield ()
@@ -839,7 +839,7 @@ class FlowSpec extends munit.CatsEffectSuite {
     )
     for {
       admin <- login("管理者", admin = true)
-      // App ID がない・Installation ID が数字でない・Forgejo では選べない
+      // App ID がない・Installation ID が数字でない・spiwakawaka では選べない
       _ <- json(admin, Method.POST, "/api/admin/git-accounts", Some(req.copy(appId = "").asJson), Status.BadRequest)
       _ <- json(
         admin,
@@ -852,7 +852,7 @@ class FlowSpec extends munit.CatsEffectSuite {
         admin,
         Method.POST,
         "/api/admin/git-accounts",
-        Some(req.copy(provider = GitProvider.Forgejo, username = "u").asJson),
+        Some(req.copy(provider = GitProvider.Spiwakawaka, apiUrl = "https://git.example.com").asJson),
         Status.BadRequest
       )
       // 読めない秘密鍵・認証できない（GitHub App として /app を読めない）ものは保存しない
@@ -1004,19 +1004,49 @@ class FlowSpec extends munit.CatsEffectSuite {
     } yield ()
   }
 
-  test("Git の共有アカウント: Forgejo はユーザー名が必須") {
+  test("Git の共有アカウント: spiwakawaka はサーバーの URL が必須で、ユーザー名は要らない. 一覧は spiwakawaka のアカウントだけ") {
     for {
       admin <- login("管理者", admin = true)
-      req = GitAccountReq("forgejo-bot", GitProvider.Forgejo, "", "", Some("tok"), "skakapo", "bot@example.com")
+      req = GitAccountReq("spiwakawaka-bot", GitProvider.Spiwakawaka, "", "", Some("tok"), "skakapo", "bot@example.com")
       _ <- json(admin, Method.POST, "/api/admin/git-accounts", Some(req.asJson), Status.BadRequest)
       a <- json(
         admin,
         Method.POST,
         "/api/admin/git-accounts",
-        Some(req.copy(username = "skakapo-bot").asJson),
+        Some(req.copy(apiUrl = "https://git.example.com").asJson),
         Status.Created
       )
-      _ <- call(admin, Method.DELETE, s"/api/admin/git-accounts/${a.hcursor.get[String]("id").toOption.get}")
+      id = a.hcursor.get[String]("id").toOption.get
+      // 秘密を送ってよいのは、このサーバーのリポジトリだけ
+      _ <- json(
+        admin,
+        Method.POST,
+        "/api/admin/repositories",
+        Some(RepositoryReq(
+          "app",
+          "https://other.example.com/team/app.git",
+          "main",
+          "",
+          "",
+          "",
+          true,
+          Some(UUID.fromString(id))
+        ).asJson),
+        Status.BadRequest
+      )
+      gh <- json(
+        admin,
+        Method.POST,
+        "/api/admin/git-accounts",
+        Some(GitAccountReq("gh-bot", GitProvider.Github, "", "", Some("tok")).asJson),
+        Status.Created
+      )
+      ghId = gh.hcursor.get[String]("id").toOption.get
+      _ <- call(admin, Method.GET, s"/api/admin/git-accounts/$ghId/repos").map(r =>
+        assertEquals(r.status, Status.BadRequest)
+      )
+      _ <- call(admin, Method.DELETE, s"/api/admin/git-accounts/$ghId")
+      _ <- call(admin, Method.DELETE, s"/api/admin/git-accounts/$id")
     } yield ()
   }
 

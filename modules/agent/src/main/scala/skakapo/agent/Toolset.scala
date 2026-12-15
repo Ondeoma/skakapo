@@ -130,7 +130,7 @@ final class Toolset(linked: List[Linked],
          ),
          Builtin(
            "create_pull_request",
-           "push したブランチから、プルリクエストを出す（GitHub・Bitbucket・Forgejo）。",
+           "push したブランチから、プルリクエストを出す（GitHub・Bitbucket・spiwakawaka）。",
            schema(
              List("repository", "title", "body", "branch"),
              "repository" -> repoProp,
@@ -144,7 +144,7 @@ final class Toolset(linked: List[Linked],
          ),
          Builtin(
            "comment_pull_request",
-           "プルリクエスト（GitHub・Bitbucket・Forgejo）にコメントする。",
+           "プルリクエスト（GitHub・Bitbucket・spiwakawaka）にコメントする。",
            schema(
              List("repository", "number", "body"),
              "repository" -> repoProp,
