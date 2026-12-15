@@ -8,6 +8,7 @@ import doobie.implicits.*
 import org.http4s.*
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
+import sbirds.http.ServerTls.buildWithTls
 import skakapo.agent.*
 import skakapo.api.*
 import sbirds.auth.{OidcClient, OidcConfig}
@@ -190,7 +191,8 @@ object Main extends IOApp.Simple {
           .withPort(Port.fromInt(cfg.port).getOrElse(port"8080"))
           .withShutdownTimeout(5.seconds)
           .withHttpApp(httpApp)
-          .build
+          // HTTP_TLS_CERT_FILE・HTTP_TLS_KEY_FILE があれば TLS で待ち受ける（sbirds-lib の ServerTls. 無ければ build と同じ）
+          .buildWithTls
         _ <- Resource.eval(Log.println(
           s"[skakapo] listening on :${cfg.port} (${cfg.api.publicUrl}, node ${cfg.node}, slots ${cfg.slots})"
         ))

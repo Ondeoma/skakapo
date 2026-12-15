@@ -6,6 +6,8 @@ import com.anthropic.models.messages.{ContentBlockParam, MessageParam, TextBlock
 import io.circe.Json
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
+import sbirds.http.HttpParts
+import sbirds.shared.ImageType
 import skakapo.agent.{Jsons, Workspace}
 import skakapo.core.ErrorCode
 import skakapo.core.Prompt
@@ -193,7 +195,7 @@ final class SessionRoutes(store: SessionStore,
             AttachmentRule.check(ct, data.length.toLong) match {
               case Left(e) => err(ErrorCode.AttachmentTooLarge, e)
               case Right(_) =>
-                if AttachmentRule.ImageTypes.contains(ct) && sbirds.shared.ImageType.detect(data).forall(_ != ct)
+                if AttachmentRule.ImageTypes.contains(ct) && ImageType.detect(data).forall(_ != ct)
                 then
                   err(ErrorCode.ImageTypeMismatch)
                 else store.saveAttachment(u.id, name, ct, data).flatMap(Created(_))
@@ -207,19 +209,14 @@ final class SessionRoutes(store: SessionStore,
       store.attachment(id, u.id).flatMap {
         case None => err(ErrorCode.FileNotFound)
         case Some((name, ct, data)) =>
-          val image = AttachmentRule.ImageTypes.contains(ct)
-          val disposition =
-            if image then "inline"
-            else sbirds.http.HttpParts.contentDisposition(name)
-          IO.pure(Response[IO](Status.Ok).withBodyStream(fs2.Stream.emits(data)).putHeaders(
-            headers.`Content-Type`(
-              MediaType.parse(ct).toOption.filter(_ => image).getOrElse(MediaType.application.`octet-stream`)
-            ),
-            "Content-Disposition" -> disposition,
-            "Cache-Control" -> "private, max-age=31536000, immutable",
-            "X-Content-Type-Options" -> "nosniff",
-            "Content-Security-Policy" -> "default-src 'none'"
-          ))
+          // 画像はその種類でそのまま見せ、ほかは保存させる（どちらも nosniff・default-src 'none' の CSP・キャッシュは HttpParts.image）
+          IO.pure(
+            if AttachmentRule.ImageTypes.contains(ct) then
+              HttpParts.image(ct, data).putHeaders("Content-Disposition" -> "inline")
+            else
+              HttpParts.image("application/octet-stream", data)
+                .putHeaders("Content-Disposition" -> HttpParts.contentDisposition(name))
+          )
       }
     )
 

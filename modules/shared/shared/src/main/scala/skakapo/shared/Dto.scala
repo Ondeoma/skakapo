@@ -184,8 +184,8 @@ object AttachmentRule {
   val MaxUnlinkedCount = 30
   val MaxUnlinkedBytes = 100L * 1024 * 1024
 
-  /** Claude が画像として読める形式と大きさ. */
-  val ImageTypes: List[String] = List("image/png", "image/jpeg", "image/gif", "image/webp")
+  /** Claude が画像として読める形式（sbirds.shared.ImageType.Raster と同じ PNG・JPEG・GIF・WebP）と大きさ. */
+  val ImageTypes: Set[String] = sbirds.shared.ImageType.Raster
   val ImageMaxBytes = 5 * 1024 * 1024
   def mb(n: Long): String = s"${n / (1024 * 1024)}MB"
 
