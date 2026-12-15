@@ -125,7 +125,7 @@
 - 実行のとき（`Runner.linked`）: 利用者のトークン（期限切れなら refresh）があればそれを使う。なければ専用アカウントのキーを使い、`Linked.viaAgent` にする。
   ツールの一覧は (利用者, サービス) ごとに5分覚える（専用アカウントのぶんは1つの鍵 `Connections.AgentKey`）。送り先が変わったら全員分を忘れる。
 - 前提（`Prompt.session`）に「エージェント専用アカウントで使うサービス」として書き、アカウントの権限で動くこと・書き込むときは本文に依頼者を書き添えることを伝える。
-- 各サービス側（skea・stui・skiwi・skereru）は、管理画面の「エージェント」で専用アカウント（ログインできない. sub は `agent:<uuid>`、stui は `bot:agent:<uuid>`）を作り、管理者がキーを発行する。
+- 各サービス側（skea・stui・skiwi・skereru・skorimako・skotare・spiwakawaka）は、管理画面の「エージェント」で専用アカウント（ログインできない. sub は `agent:<uuid>`、stui は `bot:agent:<uuid>`）を作り、管理者がキーを発行する。
 
 ### クラウドの資格情報（`cloud_credential`・`CloudClients`）
 
