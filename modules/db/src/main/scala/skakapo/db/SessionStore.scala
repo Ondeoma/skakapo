@@ -188,9 +188,25 @@ final class SessionStore(xa: Transactor[IO]) extends TxStore(xa) {
     )].option
   )
 
-  /** 会話に添付したファイルの合計の大きさ（バイト）. */
+  /** 会話に添付したファイルの合計の大きさ（バイト. エージェントが作ったファイルは数えない）. */
   def attachedBytes(sessionId: UUID): IO[Long] =
-    tx(sql"select coalesce(sum(size), 0)::bigint from attachment where session_id = $sessionId".query[Long].unique)
+    tx(sql"select coalesce(sum(size), 0)::bigint from attachment where session_id = $sessionId and not output".query[
+      Long
+    ].unique)
+
+  /** 会話に添付した表計算のファイルの ID と名前（作業場所に置く. エージェントが作ったファイルは除く. 古い順）. */
+  def spreadsheetAttachments(sessionId: UUID): IO[List[(UUID, String)]] = tx(
+    sql"""select id, name from attachment where session_id = $sessionId and not output
+          and (lower(name) like '%.xlsx' or lower(name) like '%.xlsm' or lower(name) like '%.xls')
+          order by created_at""".query[(UUID, String)].to[List]
+  )
+
+  /** エージェントが作ったファイルを、会話に結び付けて保存する（利用者が画面からダウンロードする）. */
+  def saveOutput(sessionId: UUID, userId: UUID, name: String, contentType: String, data: Array[Byte]): IO[UUID] = tx {
+    val id = UUID.randomUUID()
+    sql"""insert into attachment (id, user_id, session_id, name, content_type, size, data, output)
+          values ($id, $userId, $sessionId, $name, $contentType, ${data.length}, $data, true)""".update.run.as(id)
+  }
 
   /** 会話に結び付かないまま1日たったファイルを消す. */
   def purgeAttachments: IO[Unit] =

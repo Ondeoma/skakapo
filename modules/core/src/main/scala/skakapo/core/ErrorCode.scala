@@ -105,4 +105,5 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case CacheNoticeDisconnected extends ErrorCode("SKAKAPO-9210", 500, "ノード間の知らせを受ける接続が切れました（つなぎ直します）")
   case MirrorFailed extends ErrorCode("SKAKAPO-9211", 500, "リポジトリの控え（ミラー）を作れないか、更新できませんでした")
   case MirrorWarmFailed extends ErrorCode("SKAKAPO-9212", 500, "リポジトリの控え（ミラー）の温めか掃除に失敗しました")
+  case AttachmentPlaceFailed extends ErrorCode("SKAKAPO-9213", 500, "添付した表計算のファイルを、作業場所に置けませんでした")
 }

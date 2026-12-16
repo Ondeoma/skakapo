@@ -33,7 +33,9 @@ final class Runner(sessions: SessionStore,
                    credits: Credits,
                    box: Option[skakapo.auth.SecretBox],
                    clouds: CloudClients,
-                   mirrors: Option[Mirrors] = None) {
+                   mirrors: Option[Mirrors] = None,
+                   files: Option[ServiceFiles] = None,
+                   publicUrl: String = "") {
 
   private val MaxResultChars = 30000
 
@@ -156,6 +158,25 @@ final class Runner(sessions: SessionStore,
       }
     }
 
+  /**
+   * 会話に添付した表計算のファイルを、作業場所（/workspace/attachments/）に置く（表計算のツールで読み書きする）.
+   * すでにあれば置かない（エージェントが直したものを、元に戻さないため）. 置けなくても実行は続ける.
+   */
+  private def placeAttachments(s: AgentSession, ws: Workspace): IO[Unit] =
+    sessions.spreadsheetAttachments(s.id).flatMap(_.traverse_ { (id, name) =>
+      IO.fromEither(ws.resolve(Sheets.attachmentPath(name)).left.map(new IllegalArgumentException(_))).flatMap(p =>
+        IO.blocking(java.nio.file.Files.exists(p)).ifM(
+          IO.unit,
+          sessions.attachment(id, s.userId).flatMap(_.traverse_((_, _, data) =>
+            IO.blocking {
+              java.nio.file.Files.createDirectories(p.getParent)
+              java.nio.file.Files.write(p, data)
+            }.void
+          ))
+        )
+      )
+    }).handleErrorWith(e => Log.report(ErrorCode.AttachmentPlaceFailed, s"session ${s.id}: ${Text.errMsg(e, 300)}"))
+
   /** 実行する. cancelled は取り消しの合図（借りを延ばすときに分かる）. 終わった状態（done・failed・cancelled）と、失敗の理由を返す. */
   def run(r: Run, cancelled: IO[Boolean], node: String): IO[(String, Option[String])] =
     sessions.find(r.sessionId).flatMap {
@@ -210,6 +231,7 @@ final class Runner(sessions: SessionStore,
           )
           _ <- broken.traverse_(b => note(s, "note", s"連携しているサービスのうち、$b"))
           ws = Workspace.forSession(workBase, s.id, mirrors)
+          _ <- placeAttachments(s, ws)
           // 題名が仮のものなら、エージェントが set_title で決める（利用者が付けた題名は変えない）
           onTitle = Option.when(s.titleAuto)((t: String) => sessions.setTitle(s.id, t, byAgent = true).void)
           creds <- repoCreds(k.repos, git)
@@ -230,7 +252,13 @@ final class Runner(sessions: SessionStore,
             linkHosts,
             cloud,
             Some(clouds),
-            ApprovalPolicy.of(k.agent, granted)
+            ApprovalPolicy.of(k.agent, granted),
+            files,
+            Some((name, ct, data) =>
+              sessions.saveOutput(s.id, u.id, name, ct, data).map(id =>
+                s"${publicUrl.stripSuffix("/")}/api/attachments/$id"
+              )
+            )
           )
           connected = ls.filterNot(_.viaAgent).map(_.service.name) ++ git.map(_._1.name).toList
           viaAgent = ls.filter(_.viaAgent).map(l =>

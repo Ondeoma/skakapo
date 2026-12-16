@@ -41,6 +41,7 @@ object ApprovalPolicy {
  * 1回の実行で Claude に渡すツール.
  *  - 各サービスの MCP のツール（<キー>__<ツール>. 利用者のトークンで呼ぶ）
  *  - リポジトリの作業（取り出す・探す・ファイルの表示と編集（Anthropic の text editor）・差分・commit と push・プルリクエスト）
+ *  - 表計算のファイル（xlsx・xls）の読み書きと、作ったファイルを渡す（SheetTools）
  *  - record_link（作ったものを画面に残す）
  * allowWrites が false なら、参照のツールだけにする（管理者の設定）.
  * 書き込み・送信・削除のツールは、approval で承認が要ると分かれば、実行の前に利用者の承認を待つ（Runner が止める）.
@@ -57,7 +58,12 @@ final class Toolset(linked: List[Linked],
                     linkHosts: Set[String] = Set.empty,
                     clouds: List[(CloudCredentialDto, String)] = Nil,
                     cloudClients: Option[CloudClients] = None,
-                    approvals: ApprovalPolicy = ApprovalPolicy()) {
+                    approvals: ApprovalPolicy = ApprovalPolicy(),
+                    files: Option[ServiceFiles] = None,
+                    saveOutput: Option[(String, String, Array[Byte]) => IO[String]] = None) {
+
+  /** 表計算のファイルの読み書きと、作ったファイルを渡すツール. */
+  private val sheets = new SheetTools(ws, linked, files, saveOutput)
 
   private val repoNames = repos.map(_.name)
   private def repo(a: ACursor): Either[String, RepositoryDto] =
@@ -186,7 +192,7 @@ final class Toolset(linked: List[Linked],
           schema(List("title"), "title" -> str("題名")),
           write = false
         )
-      ).toList :+ Builtin(
+      ).toList ++ sheets.definitions.map((n, d, i, w) => Builtin(n, d, i, w)) :+ Builtin(
         "record_link",
         "作ったもの（タスク・コメント・プルリクエスト・ページなど）の URL を、会話の画面の「作ったもの」に残す。作ったらすぐに呼ぶ。",
         schema(List("label", "url"), "label" -> str("例: SKEA-12 の不具合のタスク"), "url" -> str("https:// の URL")),
@@ -244,6 +250,10 @@ final class Toolset(linked: List[Linked],
   def approval(name: String, input: Json): Option[String] =
     builtinReason(name, input) match {
       case Some(r) => Option.unless(approvals.skip(name, viaAgent = false))(r)
+      case None if sheets.names.contains(name) =>
+        sheets.approval(name, input).filterNot((_, via) => approvals.skip(name, via)).map((r, via) =>
+          if via then s"$r（エージェント専用アカウントで動きます）" else r
+        )
       case None =>
         mcpTools.find(_._1 == name).flatMap((_, l, t) =>
           ToolRisk.reason(t.info).filterNot(_ => approvals.skip(name, l.viaAgent)).map(r =>
@@ -393,6 +403,7 @@ final class Toolset(linked: List[Linked],
           case (Some(l), Some(u)) => IO.pure(ToolOutcome(Out("画面に残しました"), List(LinkDto(l, u))))
           case _ => IO.pure(ToolOutcome(Out.err("label（200文字まで）と、連携しているサービス・リポジトリの url を指定してください")))
         }
+      case n if sheets.names.contains(n) => sheets.run(n, input)
       case other =>
         mcpTools.find(_._1 == other) match {
           case None => IO.pure(ToolOutcome(Out.err(s"ツール「$other」はありません（連携が外れたか、使えないツールです）")))

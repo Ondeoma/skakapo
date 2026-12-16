@@ -151,7 +151,7 @@ class FlowSpec extends munit.CatsEffectSuite {
   /** 文章の下書き用の偽の Claude（本文だけを返す）. 受けた発言を残す. */
   private val composeLlm = new FakeLlm(List(msg("end_turn", """[{"type":"text","text":"承知しました。来週火曜の午後で調整します。"}]""")))
 
-  private final case class Env(app: HttpApp[IO], xa: doobie.Transactor[IO])
+  private final case class Env(app: HttpApp[IO], xa: doobie.Transactor[IO], work: java.nio.file.Path)
 
   /** テストの APP_SECRET（32 文字以上）. */
   private val TestSecret = "test-app-secret-0123456789-abcdefghij"
@@ -216,7 +216,7 @@ class FlowSpec extends munit.CatsEffectSuite {
           new Composer(Some(composeLlm), credits, creditStore, config, Composer.DefaultModel),
           sess
         ).routes
-    } yield Env(ApiRoutes(None, users, sess, apiCfg, routes).orNotFound, xa)
+    } yield Env(ApiRoutes(None, users, sess, apiCfg, routes).orNotFound, xa, work)
   )
 
   override def munitFixtures = List(fixture)
@@ -1153,6 +1153,52 @@ class FlowSpec extends munit.CatsEffectSuite {
         else IO.sleep(300.millis).as(None)
       ))
       .untilDefinedM.timeout(60.seconds)
+
+  test("添付: 表計算のファイルは作業場所に置いて場所を伝える. エージェントが渡すファイルは、添付の合計に数えずにダウンロードできる") {
+    val xlsx = {
+      val wb = new org.apache.poi.xssf.usermodel.XSSFWorkbook()
+      wb.createSheet("売上").createRow(0).createCell(0).setCellValue("品名")
+      val out = new java.io.ByteArrayOutputStream()
+      wb.write(out)
+      wb.close()
+      out.toByteArray
+    }
+    val store = new SessionStore(fixture().xa)
+    for {
+      user <- login("表を渡す人", admin = false)
+      att <- upload(user, "売上.xlsx", MediaType.application.`octet-stream`, xlsx).flatMap(_.as[AttachmentDto])
+      s <- json(
+        user,
+        Method.POST,
+        "/api/sessions",
+        Some(StartReq("other", Map("description" -> "表に行を足して"), List(att.id)).asJson),
+        Status.Created
+      ).map(_.as[SessionDto].toOption.get)
+      tr <- store.transcript(s.id)
+      content = tr.hcursor.downN(0).downField("content")
+      // 一覧（置いた場所を書く）・フォームの文. 表計算のファイルはブロックにしない
+      _ = assertEquals(
+        (0 to 2).toList.map(i => content.downN(i).get[String]("type").getOrElse("")),
+        List("text", "text", "")
+      )
+      _ =
+        assert(content.downN(0).get[String]("text").exists(_.contains("/workspace/attachments/売上.xlsx")), content.focus)
+      _ <- idle(user, s.id)
+      placed = fixture().work.resolve("sessions").resolve(s.id.toString).resolve("attachments").resolve("売上.xlsx")
+      _ = assert(java.nio.file.Files.exists(placed), placed)
+      _ = assertEquals(java.nio.file.Files.readAllBytes(placed).toList, xlsx.toList)
+      owner <- store.find(s.id).map(_.get.userId)
+      before <- store.attachedBytes(s.id)
+      out <- store.saveOutput(s.id, owner, "直した表.xlsx", "application/octet-stream", xlsx)
+      after <- store.attachedBytes(s.id)
+      _ = assertEquals(after, before)
+      // 渡したファイルは表計算のツールの対象（作業場所に置くもの）にしない
+      _ <- store.spreadsheetAttachments(s.id).map(xs => assertEquals(xs.map(_._2), List("売上.xlsx")))
+      _ <- call(user, Method.GET, s"/api/attachments/$out").map(r => assertEquals(r.status, Status.Ok))
+      other <- login("ほかの人", admin = false)
+      _ <- call(other, Method.GET, s"/api/attachments/$out").map(r => assertEquals(r.status, Status.NotFound))
+    } yield ()
+  }
 
   test("添付: 種類を問わず上げられ、画像・PDF・文字のファイルは Claude が読める形で、それ以外は名前だけを渡す. 返事にも添付できる") {
     val utf8 = java.nio.charset.StandardCharsets.UTF_8

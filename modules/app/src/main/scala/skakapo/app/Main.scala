@@ -135,7 +135,9 @@ object Main extends IOApp.Simple {
           credits,
           box,
           clouds,
-          mirrors
+          mirrors,
+          Some(new skakapo.agent.ServiceFiles(outbound)),
+          cfg.api.publicUrl
         )
         lock = new JobLock(xa, cfg.node)
         _ <- purgeLoop(users, connStore, store, workBase, mirrors, lock).background

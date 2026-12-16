@@ -112,6 +112,8 @@ lazy val agent = (project in file("modules/agent"))
   .settings(
     libraryDependencies ++= Seq(
       "com.anthropic" % "anthropic-java" % "3.10.0",
+      // 表計算のファイル（xlsx・xls）の読み書き
+      "org.apache.poi" % "poi-ooxml" % "5.4.1",
       "org.http4s" %% "http4s-client" % http4sV,
       "org.http4s" %% "http4s-circe" % http4sV,
       "io.circe" %% "circe-parser" % circeV
