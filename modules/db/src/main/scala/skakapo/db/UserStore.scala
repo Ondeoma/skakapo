@@ -76,6 +76,15 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
 
   def find(id: UUID): IO[Option[User]] = tx(findC(id))
 
+  /**
+   * IdP の sub の、使える利用者（無効・IdP で停止中は除く）. MCP の OAuth のトークンの持ち主を引く.
+   * API トークンと同じく、30日ログインしていなければ使えない（管理者か・IdP のグループはログインのときに合わせるため）.
+   */
+  def usableBySub(sub: String): IO[Option[User]] = tx(
+    (fr"select" ++ cols ++ fr"from app_user where app_user.sub = $sub and" ++ UserCols.usable("app_user") ++
+      fr"and app_user.last_login_at > now() - interval '30 days'").query[User].option
+  )
+
   /** 管理画面の利用者の一覧（止めた人は後ろ. 名前の順）. */
   def listAll: IO[List[User]] =
     tx((fr"select" ++ cols ++ fr"from app_user order by disabled, name limit 2000").query[User].to[List])

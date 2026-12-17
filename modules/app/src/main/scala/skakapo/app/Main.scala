@@ -67,7 +67,9 @@ object Main extends IOApp.Simple {
         outbound <- sbirds.net.NetGuard.client(cfg.outbound, timeout = 30.seconds).map(HttpClientTelemetry(_))
         oidc <- Resource.eval(cfg.oidc.traverse(OidcClient.create(_, http)))
         users = new UserStore(xa)
-        sess = new SessionAuth(users, cfg.api)
+        // MCP の OAuth（sruru が resource を指定されて出した JWT）. リソースの URL は sruru のアプリの「MCP のリソースの URL」と同じ値
+        mcpResource = cfg.api.publicUrl.stripSuffix("/") + "/mcp"
+        sess = new SessionAuth(users, cfg.api, oidc.map(new sbirds.auth.McpAccessTokens(_, mcpResource)))
         box = cfg.appSecret.map(SecretBox(_, cfg.appSecretPrevious))
         config = new ConfigStore(xa)
         connStore = new ConnectionStore(xa)
@@ -177,7 +179,17 @@ object Main extends IOApp.Simple {
           ).routes
         // 知らせの受け口は Cookie を使わず署名付きの JWT で確かめるので、ログイン・CSRF の確認より前につなぐ
         all = UserEventRoutes.optional(oidc, idpEvents) <+>
-          ApiRoutes(oidc, users, sess, cfg.api, routes, Some(pushStore -> push)) <+>
+          ApiRoutes(
+            oidc,
+            users,
+            sess,
+            cfg.api,
+            routes,
+            Some(pushStore -> push),
+            cfg.oidc.map(o =>
+              sbirds.mcp.McpServer.OAuthResource(mcpResource, o.issuer, List("skakapo:read", "skakapo:write"))
+            )
+          ) <+>
           Health.routes(Database.ping(xa), "ok", e => Log.report(ErrorCode.HealthCheckFailed, "", e)) <+>
           RumRoutes.routes <+> web.getOrElse(HttpRoutes.empty[IO])
         // セキュリティのヘッダーは、見つからない 404・内部エラーの 500 にも付ける
