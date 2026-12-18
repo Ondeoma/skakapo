@@ -79,6 +79,7 @@ def navClass(p: String) = Router.href.mapC { h =>
     </nav>
     <div class="spacer"></div>
     <span v-if="creditText.v.nonEmpty" :class="creditClass" :title="creditTitle">{{ creditText }}</span>
+    <AppSwitcher />
     <div class="me">
       <button class="ghost me-btn" @click="s.menu := !s.menu.v"><Avatar :user="meBrief.v" :size="30" /></button>
       <div v-if="s.menu" class="menu-bg" @click="s.menu := false"></div>
