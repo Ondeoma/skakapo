@@ -106,7 +106,7 @@ Scala 3（http4s・doobie・PostgreSQL）、Claude API は [Anthropic の Java S
   - `WORKER_SLOTS=0` のノードは、画面と API だけを受け持ちます。
 - **画面**: 依頼の一覧（状態・作ったもの）、新しい依頼（種類 → フォーム）、会話（発言・ツールの呼び出しと結果・作業中の表示・止める・返事）、連携、管理、ダークモード、スマートフォン
 - **プロンプトのキャッシュ**: システムプロンプトのうち、すべての会話で同じ部分（管理者の前提・サービスとツール・リポジトリ・決まり）は Claude のプロンプトのキャッシュ（1時間）に載せます。
-- **アイコン**: 設定で画像を登録できる（正方形に切り取って縮める）。登録しない人は IdP のアイコンか名前の1文字目
+- **アイコン**: 設定で画像を登録できる（正方形に切り取って縮める）。登録しない人は IdP のアイコンか名前の1文字目。sruru の管理画面でアイコンの連携を有効にしたときは、変えたアイコンを skakapo には保存せず sruru に送り、表示も sruru のアイコンにする（連携をやめると保存したアイコンに戻る）
 - **API・AI**: REST API（API トークン. 参照のみ・読み書き）、MCP（`list_request_types`・`start_request`・`get_session`・`send_message`・`cancel_session`・`list_sessions`・`call_api`）
 - **観測**（[skorimako](https://github.com/Ondeoma/skorimako)）: ログ・メトリクス・トレースを OTLP で送ります。
   - スパン: 実行ごと（`agent.run`）、ツールごと（`agent.tool`）

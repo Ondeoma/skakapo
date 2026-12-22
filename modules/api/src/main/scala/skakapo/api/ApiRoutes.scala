@@ -19,8 +19,9 @@ object ApiRoutes {
             cfg: ApiConfig,
             appRoutes: HttpRoutes[IO],
             push: Option[(sbirds.push.PushStore, sbirds.push.PushService)] = None,
-            mcpOAuth: Option[sbirds.mcp.McpServer.OAuthResource] = None): HttpRoutes[IO] = {
-    val rest = new AuthRoutes(oidc, users, sess, cfg).routes <+> appRoutes <+>
+            mcpOAuth: Option[sbirds.mcp.McpServer.OAuthResource] = None,
+            avatarSync: sbirds.http.AvatarSync = sbirds.http.AvatarSync.none): HttpRoutes[IO] = {
+    val rest = new AuthRoutes(oidc, users, sess, cfg, avatarSync).routes <+> appRoutes <+>
       push.fold(HttpRoutes.empty[IO])((store, service) => new PushRoutes(store, service, sess).routes)
     // 本文は MaxBody まで（大きな本文でメモリを使い切らせない. 添付するファイルの上限より大きくしておく）. 超えていれば 413
     val all =

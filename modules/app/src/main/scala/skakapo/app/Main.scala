@@ -11,13 +11,13 @@ import org.http4s.ember.server.EmberServerBuilder
 import sbirds.http.ServerTls.buildWithTls
 import skakapo.agent.*
 import skakapo.api.*
-import sbirds.auth.{OidcClient, OidcConfig}
+import sbirds.auth.{IdpDirectory, OidcClient, OidcConfig}
 import skakapo.auth.SecretBox
 import skakapo.db.*
 import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Log, Metrics, RumRoutes, Telemetry}
 import sbirds.push.{PushService, PushStore}
 import skakapo.core.ErrorCode
-import sbirds.http.{Errors, Health, SecretRewrap, SecurityHeaders, Spa, UserEventRoutes, UserReconciler}
+import sbirds.http.{AvatarSync, Errors, Health, SecretRewrap, SecurityHeaders, Spa, UserEventRoutes, UserReconciler}
 
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
@@ -148,6 +148,9 @@ object Main extends IOApp.Simple {
         // IdP（sruru）で使えなくなった利用者を止める（知らせの受け口と、1 日 1 回の照らし合わせ. OIDC を使うときだけ）
         idpEvents = new IdpUserEvents(users)
         _ <- UserReconciler.optional(oidc, http, lock, idpEvents)(users.oidcSubs).background
+        // アイコンの sruru との連携の設定を定期的に読む（OIDC なしなら常に無効）
+        avatarSync = new AvatarSync(new IdpDirectory(http, cfg.oidc))
+        _ <- avatarSync.poll()().background
         // 保存した sBirds シリーズのサービスのトークンが、連携を始めた利用者のものかを確かめる（別のアカウントで許可されたものを消す）
         _ <- conns.accountCheck(lock).background
         // 起動の 2 分後と、そのあと 1 日ごとに、共有アカウントのあるリポジトリの控えを温める
@@ -188,7 +191,8 @@ object Main extends IOApp.Simple {
             Some(pushStore -> push),
             cfg.oidc.map(o =>
               sbirds.mcp.McpServer.OAuthResource(mcpResource, o.issuer, List("skakapo:read", "skakapo:write"))
-            )
+            ),
+            avatarSync
           ) <+>
           Health.routes(Database.ping(xa), "ok", e => Log.report(ErrorCode.HealthCheckFailed, "", e)) <+>
           RumRoutes.routes <+> web.getOrElse(HttpRoutes.empty[IO])

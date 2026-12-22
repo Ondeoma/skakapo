@@ -29,23 +29,33 @@ final case class User(id: UUID,
   /** 使える利用者か（管理者が止めていない. IdP（sruru）で止めていない）. */
   def usable: Boolean = !disabled && !idpRevoked
 
-  def me: MeDto = MeDto(id, name, email, avatarUrl, timezone, avatarUploaded, isAdmin, showDetails)
+  def me: MeDto =
+    MeDto(id, name, email, avatarUrl, timezone, avatarUploaded, isAdmin, showDetails, avatarSynced = IdpAvatar.synced)
   def brief: UserBrief = me.brief
 }
 
 /** app_user の列（別名 a）. */
 object UserCols {
 
-  /** 表示するアイコンの URL. 保存したアイコンがあれば /api/users/{id}/avatar?v={版}（版を変えるとブラウザのキャッシュが切り替わる）. */
-  def avatar(a: String): Fragment = Fragment.const(
-    s"(case when $a.avatar_version is not null then '/api/users/' || $a.id || '/avatar?v=' || $a.avatar_version else $a.avatar_url end)"
+  /**
+   * 表示するアイコンの URL. 保存したアイコンがあれば /api/users/{id}/avatar?v={版}（版を変えるとブラウザのキャッシュが切り替わる）.
+   * アイコンを sruru と連携しているあいだは、保存したアイコンを使わず IdP のアイコンを出す（呼ぶたびに今の連携の有無で組む）.
+   */
+  def avatar(a: String): Fragment = fr"(case when" ++ IdpAvatar.useLocal ++ Fragment.const(
+    s" and $a.avatar_version is not null then '/api/users/' || $a.id || '/avatar?v=' || $a.avatar_version else $a.avatar_url end)"
   )
+
+  /** 自分のアイコンを保存して、それを表示しているか（連携中は false）. */
+  def uploaded(a: String): Fragment =
+    fr0"(" ++ IdpAvatar.useLocal ++ Fragment.const(s" and $a.avatar_version is not null)")
 
   /** User を読む列（a はテーブルの別名）. */
   def cols(a: String): Fragment =
-    Fragment.const(s"$a.id, $a.sub, $a.name, $a.email,") ++ avatar(a) ++ Fragment.const(
-      s", $a.timezone, $a.disabled, $a.avatar_version is not null, $a.is_admin, $a.show_details, $a.idp_groups, $a.group_id, $a.idp_revoked_at is not null"
-    )
+    Fragment.const(s"$a.id, $a.sub, $a.name, $a.email,") ++ avatar(a) ++
+      Fragment.const(s", $a.timezone, $a.disabled,") ++
+      uploaded(a) ++ Fragment.const(
+        s", $a.is_admin, $a.show_details, $a.idp_groups, $a.group_id, $a.idp_revoked_at is not null"
+      )
 
   /** 使える利用者（管理者が止めていない. IdP で止めていない）の条件（a はテーブルの別名）. */
   def usable(a: String): Fragment = Fragment.const(s"(not $a.disabled and $a.idp_revoked_at is null)")
@@ -54,7 +64,8 @@ object UserCols {
 /** ユーザー・セッション・ログイン途中の状態. */
 final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
 
-  private val cols = UserCols.cols("app_user")
+  // アイコンの連携の有無で変わるので、使うたびに組む
+  private def cols = UserCols.cols("app_user")
 
   /**
    * ログインしたとき: 作るか、名前・メール・画像・管理者か・IdP のグループを合わせる.
@@ -170,6 +181,12 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
   /** 保存したアイコンを消す（IdP の画像に戻る）. */
   def deleteAvatar(id: UUID): IO[Unit] = tx(sql"delete from user_avatar where user_id = $id".update.run *>
     sql"update app_user set avatar_version = null where id = $id".update.run.void)
+
+  /**
+   * アイコンを sruru に送ったあと、IdP のアイコンの URL に版を付け直す（sruru のアイコンは決まった URL でブラウザに控えられるので、
+   * ほかの人の画面でもすぐ新しい画像になるように）. IdP のアイコンがまだ無いときはそのまま（次のログインで入る）.
+   */
+  def bustIdpAvatar(id: UUID, at: Instant): IO[Unit] = tx(IdpAvatar.bustUrl(id, at)).void
 
   def avatar(id: UUID): IO[Option[(String, Array[Byte])]] =
     tx(sql"select content_type, data from user_avatar where user_id = $id".query[(String, Array[Byte])].option)
