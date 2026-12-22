@@ -647,7 +647,9 @@ final case class AgentSettings(
   /** 書き込み・送信・削除のツールを、実行の前に利用者に承認してもらう（外すと確かめない. 勧めない） */
   requireApproval: Boolean = true,
   /** 承認なしで動かしてよいツール（<キー>__<ツール> か <キー>__*・commit_and_push など. エージェント専用アカウントで使うツールには効かない） */
-  autoApproveTools: List[String] = Nil) derives Encoder.AsObject, ConfiguredDecoder
+  autoApproveTools: List[String] = Nil,
+  /** 会話に出てきた URL の中身を読む（Claude API の web_fetch. 読みに行くのは Anthropic のサーバーなので、公開のページだけ） */
+  webFetch: Boolean = true) derives Encoder.AsObject, ConfiguredDecoder
 
 object AgentSettings {
   val DefaultBudgetUsd = 500.0

@@ -39,6 +39,57 @@ class AgentSpec extends CatsEffectSuite {
     assertEquals(Jsons.encodeTranscript(back), j)
   }
 
+  test("web_fetch: 設定で有効なときだけ渡す. 呼び出しと結果は画面の出来事になり、会話の記録にも残せる") {
+    val noHttp = org.http4s.client.Client[IO](_ => cats.effect.Resource.eval(IO.raiseError(new Exception("no"))))
+    def defs(on: Boolean) = new Toolset(
+      Nil,
+      Nil,
+      Workspace.forSession(tmp(), UUID.randomUUID()),
+      Map.empty,
+      new GitHosts(noHttp),
+      new Mcp(noHttp),
+      ("t", "t@example.com"),
+      true,
+      webFetch = on
+    ).definitions
+    assert(defs(true).exists(_.isWebFetchTool20260318()))
+    assert(!defs(false).exists(_.isWebFetchTool20260318()))
+
+    val mapper = com.anthropic.core.ObjectMappers.jsonMapper()
+    def block(j: String) = mapper.readValue(j, classOf[ContentBlock])
+    val use = block(
+      """{"type":"server_tool_use","id":"srvtoolu_1","name":"web_fetch","input":{"url":"https://example.com/a"}}"""
+    )
+    val ok = block("""{"type":"web_fetch_tool_result","tool_use_id":"srvtoolu_1","content":{"type":"web_fetch_result",
+      "url":"https://example.com/a","retrieved_at":"2026-12-22T00:00:00Z",
+      "content":{"type":"document","source":{"type":"text","media_type":"text/plain","data":"本文"}}}}""")
+    val ng = block(
+      """{"type":"web_fetch_tool_result","tool_use_id":"srvtoolu_2","content":{"type":"web_fetch_tool_result_error","error_code":"url_not_accessible"}}"""
+    )
+    val call = Runner.serverToolEvent(use).get
+    assertEquals(call._1, "tool_call")
+    assertEquals(call._2.hcursor.downField("input").get[String]("url"), Right("https://example.com/a"))
+    assertEquals(
+      Runner.serverToolEvent(ok).map(_._2.hcursor.get[String]("text")),
+      Some(Right("読みました: https://example.com/a"))
+    )
+    assertEquals(Runner.serverToolEvent(ng).map(_._2.hcursor.get[Boolean]("isError")), Some(Right(true)))
+    assertEquals(Runner.serverToolEvent(block("""{"type":"text","text":"x"}""")), None)
+
+    // 応答（server_tool_use と結果）を会話の記録にして、読み戻せる
+    val m = mapper.readValue(
+      s"""{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","stop_reason":"end_turn",
+         "stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1},
+         "content":[${mapper.writeValueAsString(use)},${mapper.writeValueAsString(
+          ok
+        )},{"type":"text","text":"読みました"}]}""",
+      classOf[Message]
+    )
+    val j = Jsons.encodeTranscript(List(MessageParam.ofUser("https://example.com/a を見て"), m.toParam()))
+    assertEquals(j.hcursor.downN(1).downField("content").downN(1).get[String]("type"), Right("web_fetch_tool_result"))
+    assertEquals(Jsons.encodeTranscript(Jsons.decodeTranscript(j)), j)
+  }
+
   test("MCP の inputSchema を Claude のツールのスキーマにする") {
     val s = parse(
       """{"type":"object","properties":{"q":{"type":"string","description":"検索"}},"required":["q"]}"""

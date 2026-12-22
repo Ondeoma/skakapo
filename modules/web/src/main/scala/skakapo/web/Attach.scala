@@ -35,11 +35,18 @@ final case class Attach(atts: RV[List[AttachmentDto]] = RV(Nil), uploading: RV[I
   /** 選んだファイル（同じファイルを選び直せるよう、選んだ欄は空に戻る）. */
   def pick(e: dom.Event): Unit = upload(Dom.takeFiles(e))
 
-  /** 貼り付けたファイル（スクリーンショットなど）. 文字の貼り付けはそのまま. */
+  /**
+   * 貼り付けたファイル（スクリーンショットなど）. 文字の貼り付けはそのまま.
+   * Excel・Word などからのコピーは、文字（プレーンと HTML）と一緒にその見た目の画像も入るので、両方の文字があれば文字として貼る
+   * （ブラウザの「画像をコピー」は HTML だけ、Finder のファイルのコピーはプレーンの文字（名前）だけなので、ファイルとして上げる）.
+   */
   def paste(e: dom.Event): Unit = {
-    val items = e.asInstanceOf[dom.ClipboardEvent].clipboardData.items
-    val files = (0 until items.length).map(items(_)).filter(_.kind == "file").flatMap(i => Option(i.getAsFile())).toList
-    if (files.nonEmpty) { e.preventDefault(); upload(files) }
+    val data = e.asInstanceOf[dom.ClipboardEvent].clipboardData
+    val items = (0 until data.items.length).map(data.items(_)).toList
+    val text = items.filter(_.kind == "string").map(_.`type`).toSet
+    val rich = text("text/plain") && text("text/html")
+    val files = items.filter(_.kind == "file").flatMap(i => Option(i.getAsFile())).toList
+    if (files.nonEmpty && !rich) { e.preventDefault(); upload(files) }
   }
 
   def drop(e: dom.Event): Unit = {

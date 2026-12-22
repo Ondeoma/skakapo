@@ -7,7 +7,7 @@ import skakapo.agent.Sheets
 import skakapo.shared.{AttachmentDto, AttachmentRule}
 
 import java.nio.ByteBuffer
-import java.nio.charset.{CharacterCodingException, CodingErrorAction, StandardCharsets}
+import java.nio.charset.{CharacterCodingException, Charset, CodingErrorAction, StandardCharsets}
 import java.util.Base64
 
 /**
@@ -15,7 +15,8 @@ import java.util.Base64
  *  - 画像（PNG・JPEG・GIF・WebP）: 画像
  *  - PDF: 文書
  *  - 表計算のファイル（xlsx・xls・xlsm）: 作業場所に置いた場所を伝える（read_spreadsheet などで読み書きする）
- *  - 文字のファイル（UTF-8 として読めるもの）: 文書（長ければ先頭だけ）
+ *  - 文字のファイル: 文書（長ければ先頭だけ）. UTF-8 のほか、UTF-16（BOM つき）・Shift_JIS・EUC-JP・ISO-2022-JP も読む.
+ *    端末の色の指定（ANSI のエスケープ）は取り除き、ほかの制御文字も少しなら取り除いて渡す
  *  - それ以外: 名前・種類・大きさだけを伝える（中身は読めない）
  * 先頭に添付の一覧を置き、どのブロックがどのファイルかを分かるようにする.
  */
@@ -32,21 +33,50 @@ object AttachmentBlocks {
     if a.isImage && data.length <= AttachmentRule.ImageMaxBytes then Kind.Image
     else if isPdf(data) then Kind.Pdf
     else if Sheets.formatOf(a.name).isDefined then Kind.Sheet
-    else if utf8(data).isDefined then Kind.Text
+    else if decodeText(data).isDefined then Kind.Text
     else Kind.Other
 
   def isPdf(data: Array[Byte]): Boolean =
     data.length >= 5 && new String(data, 0, 5, StandardCharsets.US_ASCII) == "%PDF-"
 
-  /** UTF-8 として読めて、制御文字（NUL など. 改行・タブ・改ページを除く）を含まなければ、その文字列. */
-  def utf8(data: Array[Byte]): Option[String] =
-    try {
-      val s = StandardCharsets.UTF_8.newDecoder().onMalformedInput(
-        CodingErrorAction.REPORT
-      ).onUnmappableCharacter(CodingErrorAction.REPORT)
-        .decode(ByteBuffer.wrap(data)).toString
-      Option.unless(s.exists(c => c < ' ' && c != '\n' && c != '\r' && c != '\t' && c != '\f'))(s.stripPrefix("﻿"))
-    } catch case _: CharacterCodingException => None
+  /** 文字のファイルとして読めたもの（charset: 読んだ文字コード）. */
+  final case class Decoded(text: String, charset: String)
+
+  private val Utf8 = StandardCharsets.UTF_8
+  private val Utf16 = StandardCharsets.UTF_16
+  private lazy val japanese: List[Charset] =
+    List("ISO-2022-JP", "windows-31j", "EUC-JP").flatMap(n => scala.util.Try(Charset.forName(n)).toOption)
+
+  /** 端末の色・カーソルの指定（ESC [ … 文字. ログに多い）. */
+  private val Ansi = "\u001b\\[[0-?]*[ -/]*[@-~]".r
+
+  private def strict(cs: Charset, data: Array[Byte]): Option[String] =
+    try Some(cs.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(data)).toString)
+    catch case _: CharacterCodingException => None
+
+  private def allowed(c: Char): Boolean = c >= ' ' || c == '\n' || c == '\r' || c == '\t' || c == '\f'
+
+  /**
+   * 文字のファイルとして読む. UTF-16 は BOM があるときだけ. UTF-8 で読めなければ Shift_JIS・EUC-JP を順に試す. 色の指定を取り除いた後、制御文字が 1% を超えればバイナリとみなす.
+   */
+  def decodeText(data: Array[Byte]): Option[Decoded] = {
+    val bom16 = data.length >= 2 && ((data(0) == -2 && data(1) == -1) || (data(0) == -1 && data(1) == -2))
+    val read: Option[(String, Charset)] =
+      if bom16 then strict(Utf16, data).map(_ -> Utf16)
+      else if data.contains(0.toByte) then None
+      else {
+        // ISO-2022-JP（JIS. メールに多い）は 7 ビットなので UTF-8 としても読めてしまう. 漢字に入る印（ESC $ B・ESC $ @）があれば先に試す
+        val jis = data.indexOfSlice(Array[Byte](0x1b, '$', 'B')) >= 0 || data.indexOfSlice(Array[Byte](0x1b, '$', '@')) >= 0
+        val order = if jis then japanese.filter(_.name == "ISO-2022-JP") :+ Utf8 else Utf8 :: japanese.filter(_.name != "ISO-2022-JP")
+        order.iterator.flatMap(cs => strict(cs, data).map(_ -> cs)).nextOption()
+      }
+    read.flatMap { (raw, cs) =>
+      val s = Ansi.replaceAllIn(raw.stripPrefix("\ufeff"), "")
+      val bad = s.count(c => !allowed(c))
+      Option.when(bad * 100 <= s.length)(Decoded(if bad == 0 then s else s.filter(allowed), cs.name))
+    }
+  }
 
   private def label(a: AttachmentDto, k: Kind): String = k match {
     case Kind.Image => "画像として添付"
@@ -76,7 +106,7 @@ object AttachmentBlocks {
             DocumentBlockParam.builder().base64Source(Base64.getEncoder.encodeToString(d)).title(a.name).build()
           ))
         case (a, d, Kind.Text) =>
-          val s = utf8(d).getOrElse("")
+          val s = decodeText(d).fold("")(_.text)
           val body = if s.length <= MaxTextChars then s
           else s.take(MaxTextChars) + s"\n\n（長いので、ここまでの ${MaxTextChars} 文字だけを渡しています。全体は ${s.length} 文字）"
           List(ContentBlockParam.ofDocument(DocumentBlockParam.builder().textSource(if body.isEmpty then "（空のファイル）"

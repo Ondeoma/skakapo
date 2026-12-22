@@ -2,7 +2,7 @@ package skakapo.agent
 
 import cats.effect.*
 import cats.syntax.all.*
-import com.anthropic.models.messages.{Tool, ToolTextEditor20250728, ToolUnion}
+import com.anthropic.models.messages.{Tool, ToolTextEditor20250728, ToolUnion, WebFetchTool20260318}
 import io.circe.{ACursor, Json}
 import skakapo.core.{JsonSchema, Prompt, Text}
 import skakapo.shared.*
@@ -43,6 +43,7 @@ object ApprovalPolicy {
  *  - リポジトリの作業（取り出す・探す・ファイルの表示と編集（Anthropic の text editor）・差分・commit と push・プルリクエスト）
  *  - 表計算のファイル（xlsx・xls）の読み書きと、作ったファイルを渡す（SheetTools）
  *  - record_link（作ったものを画面に残す）
+ *  - web_fetch（Claude API のサーバー側のツール. 会話に出てきた URL の中身を読む. webFetch が true のとき）
  * allowWrites が false なら、参照のツールだけにする（管理者の設定）.
  * 書き込み・送信・削除のツールは、approval で承認が要ると分かれば、実行の前に利用者の承認を待つ（Runner が止める）.
  */
@@ -60,7 +61,8 @@ final class Toolset(linked: List[Linked],
                     cloudClients: Option[CloudClients] = None,
                     approvals: ApprovalPolicy = ApprovalPolicy(),
                     files: Option[ServiceFiles] = None,
-                    saveOutput: Option[(String, String, Array[Byte]) => IO[String]] = None) {
+                    saveOutput: Option[(String, String, Array[Byte]) => IO[String]] = None,
+                    webFetch: Boolean = false) {
 
   /** 表計算のファイルの読み書きと、作ったファイルを渡すツール. */
   private val sheets = new SheetTools(ws, linked, files, saveOutput)
@@ -218,7 +220,8 @@ final class Toolset(linked: List[Linked],
     )
     val editor =
       if repos.isEmpty then Nil else List(ToolUnion.ofTextEditor20250728(ToolTextEditor20250728.builder().build()))
-    editor ++ (bs ++ ms).sortBy(_._1).map((_, t) => ToolUnion.ofTool(t))
+    val fetch = if webFetch then List(Toolset.webFetchTool) else Nil
+    editor ++ (bs ++ ms).sortBy(_._1).map((_, t) => ToolUnion.ofTool(t)) ++ fetch
   }
 
   // ---------------------------------------------------------------- 実行
@@ -427,6 +430,11 @@ final class Toolset(linked: List[Linked],
 }
 
 object Toolset {
+
+  /** web_fetch（Claude API のサーバーが読む. 読めるのは会話に出てきた URL だけ）の名前と、1回の応答で読む数・1ページの長さの上限. */
+  val WebFetch = "web_fetch"
+  val webFetchTool: ToolUnion =
+    ToolUnion.ofWebFetchTool20260318(WebFetchTool20260318.builder().maxUses(10L).maxContentTokens(50000L).build())
 
   /** Anthropic の text editor のツールの名前. */
   val Editor = "str_replace_based_edit_tool"

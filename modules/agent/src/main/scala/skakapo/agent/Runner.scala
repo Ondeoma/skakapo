@@ -258,7 +258,8 @@ final class Runner(sessions: SessionStore,
               sessions.saveOutput(s.id, u.id, name, ct, data).map(id =>
                 s"${publicUrl.stripSuffix("/")}/api/attachments/$id"
               )
-            )
+            ),
+            k.agent.webFetch
           )
           connected = ls.filterNot(_.viaAgent).map(_.service.name) ++ git.map(_._1.name).toList
           viaAgent = ls.filter(_.viaAgent).map(l =>
@@ -373,7 +374,7 @@ final class Runner(sessions: SessionStore,
                   "assistant",
                   Json.obj("text" -> x.text().asJson)
                 ).void)
-              )
+              ) *> Runner.serverToolEvent(b).traverse_((kind, data) => sessions.event(s.id, kind, data).void)
             )
             res <- t.stop match {
               case Some(StopReason.TOOL_USE) =>
@@ -537,6 +538,29 @@ final class Runner(sessions: SessionStore,
 }
 
 object Runner {
+
+  /**
+   * サーバー側のツール（web_fetch）の呼び出しと結果を、画面の出来事にする（実行は Claude API のサーバーが済ませている）.
+   * 結果は、読んだ URL か、読めなかった理由（エラーのコード）だけを残す（中身は会話の記録にある）.
+   */
+  def serverToolEvent(b: ContentBlock): Option[(String, Json)] =
+    b.serverToolUse().toScala.map(u =>
+      "tool_call" -> Json.obj(
+        "id" -> u.id().asJson,
+        "name" -> u.name().asString().asJson,
+        "input" -> Jsons.fromJsonValue(u._input())
+      )
+    ).orElse(b.webFetchToolResult().toScala.map { r =>
+      val c = Jsons.of(r).hcursor
+      val res = c.downField("content")
+      val err = res.get[String]("error_code").toOption
+      "tool_result" -> Json.obj(
+        "id" -> r.toolUseId().asJson,
+        "name" -> Toolset.WebFetch.asJson,
+        "text" -> err.fold(s"読みました: ${res.get[String]("url").getOrElse("")}")(e => s"読めませんでした（$e）").asJson,
+        "isError" -> err.isDefined.asJson
+      )
+    })
 
   /** 並行に実行するツール（リポジトリの取り出し）の、同時に動かす数の上限. */
   val MaxParallelTools = 4

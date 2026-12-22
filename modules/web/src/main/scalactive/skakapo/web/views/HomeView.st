@@ -4,14 +4,39 @@ import skakapo.shared.*
 
 
 // 会話（依頼）の一覧. 「新しい依頼」からフォームで始める. アーカイブした会話は「アーカイブ済み」で見る
-case class State(archived: RV[Boolean] = RV(false), old: RV[List[SessionDto]] = RV(Nil))
+case class State(archived: RV[Boolean] = RV(false), old: RV[List[SessionDto]] = RV(Nil),
+                 conns: RV[List[ConnectionDto]] = RV(Nil), hidden: RV[Set[String]] = RV(hiddenKeys()))
 
 def initState() = State()
 
 def mounted(s: State): Unit = {
   pageTitle("依頼")
   Store.refresh()
+  Toasts.report(Api.connections())(xs => s.conns := xs)
+  Router.query.v.get("connected").foreach(k => Toasts.show(s"$k と連携しました"))
 }
+
+// ---- まだ連携していない sBirds シリーズのサービスの帯
+// 「表示しない」で、そのときに残っていたサービスをこの端末に覚える. あとで新しいサービスが増えたら、また出す
+
+private val HiddenKey = "connectNudge.hidden"
+def hiddenKeys(): Set[String] = Prefs.get(HiddenKey, "").split(',').iterator.filter(_.nonEmpty).toSet
+
+/** 連携できるのに、まだしていない sBirds シリーズのサービス. */
+def pending(s: State) = s.conns.mapC(_.filter(c => c.service.kind == ServiceKind.Sbirds && !c.connected && (c.canOAuth || c.service.manualToken)))
+def nudge(s: State) = computed(pending(s).v.filterNot(c => s.hidden.v(c.service.key)))
+
+def hideNudge(s: State): Unit = {
+  val keys = s.hidden.v ++ pending(s).v.map(_.service.key)
+  Prefs.set(HiddenKey, keys.mkString(","))
+  s.hidden := keys
+  Toasts.show("連携の案内を表示しないようにしました（連携は、メニューの「連携」からいつでもできます）")
+}
+
+/** OAuth ならその場で許可の画面へ. API トークンだけのサービスは連携の画面で貼ってもらう. */
+def connect(c: ConnectionDto): Unit =
+  if (c.canOAuth) Toasts.report(Api.connectOAuth(c.service.id, "/"))(url => org.scalajs.dom.window.location.href = url)
+  else Router.go("/connections")
 
 def toggle(s: State): Unit = {
   s.archived := !s.archived.v
@@ -49,6 +74,17 @@ def barClass(p: Int): String = if (p >= 100) "fill out" else if (p >= 80) "fill 
     </div>
     <p v-if="agentOff" class="panel warn">Claude API のキーが設定されていないため、エージェントはまだ動きません（管理者に連絡してください）。</p>
     <p v-if="blocked.v.nonEmpty" class="panel warn">{{ blocked }}</p>
+    <section v-if="nudge(s).v.nonEmpty && !s.archived.v" class="nudge" aria-label="未連携のサービス">
+      <div class="row nhead">
+        <b class="grow">🔗 まだ連携していないサービスが {{ nudge(s).v.size }} つあります</b>
+        <button class="ghost small" @click="hideNudge(s)">表示しない</button>
+      </div>
+      <p class="small ndesc">連携すると、エージェントがあなたの権限でそのサービスを読み書きできます。</p>
+      <div class="chips">
+        <button v-for="c in nudge(s)" :key="c.service.id.toString" class="chip" @click="connect(c)">{{ c.service.name }}<span class="go">連携 →</span></button>
+      </div>
+      <RouterLink to="/connections" class="small">連携の画面で詳しく見る</RouterLink>
+    </section>
     <div v-if="creditRows.v.nonEmpty" class="panel credits">
       <div v-for="r in creditRows" class="crow">
         <span class="who">{{ r._1 }}</span>
@@ -114,4 +150,14 @@ def barClass(p: Int): String = if (p >= 100) "fill out" else if (p >= 80) "fill 
 .fill.low { background: var(--warn); }
 .fill.out { background: var(--danger); }
 .note { margin: .2rem 0 0; }
+.nudge { margin-bottom: .8rem; padding: .75rem 1rem; border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: color-mix(in srgb, var(--accent) 10%, var(--card)); }
+.nhead { align-items: center; gap: .6rem; }
+.ndesc { margin: .25rem 0 .55rem; color: var(--muted); }
+.chips { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .5rem; }
+.chip { display: inline-flex; align-items: center; gap: .45rem; padding: .3rem .7rem; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--fg); font-size: .85rem; cursor: pointer; white-space: nowrap; }
+.chip:hover { border-color: var(--accent); }
+.chip .go { color: var(--accent); font-size: .78rem; }
 </style>

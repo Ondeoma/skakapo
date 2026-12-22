@@ -10,7 +10,7 @@ import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 case class Tr(name: RV[String], service: RV[String], project: RV[String], scope: RV[String], notes: RV[String], isDefault: RV[Boolean])
 
 case class State(model: RV[String] = RV(""), effort: RV[String] = RV("high"), maxTurns: RV[String] = RV("60"), maxTokens: RV[String] = RV("32000"),
-                 base: RV[String] = RV(""), fallbacks: RV[Boolean] = RV(true), writes: RV[Boolean] = RV(true),
+                 base: RV[String] = RV(""), fallbacks: RV[Boolean] = RV(true), writes: RV[Boolean] = RV(true), webFetch: RV[Boolean] = RV(true),
                  approval: RV[Boolean] = RV(true), autoApprove: RV[String] = RV(""), runCost: RV[String] = RV(""),
                  loaded: RV[Option[AgentSettings]] = RV(None),
                  trackers: RV[List[Tr]] = RV(Nil),
@@ -23,7 +23,7 @@ def mounted(s: State): Unit = Toasts.report(Api.adminSettings())(d => fill(s, d)
 def fill(s: State, d: AdminSettingsDto): Unit = {
   val a = d.agent
   s.model := a.model; s.effort := a.effort; s.maxTurns := a.maxTurns.toString; s.maxTokens := a.maxTokens.toString
-  s.base := a.baseContext; s.fallbacks := a.fallbacks; s.writes := a.allowWrites; s.ready := d.agentReady
+  s.base := a.baseContext; s.fallbacks := a.fallbacks; s.writes := a.allowWrites; s.webFetch := a.webFetch; s.ready := d.agentReady
   s.approval := a.requireApproval; s.autoApprove := a.autoApproveTools.mkString("\n")
   s.runCost := a.maxRunCostUsd.fold("")(v => Usd.fmt(v).drop(1)); s.loaded := Some(a)
   s.trackers := d.trackers.map(tr)
@@ -41,7 +41,7 @@ def save(s: State): Unit = {
   val runCost = s.runCost.v.trim.stripPrefix("$")
   val r = AdminSettingsReq(
     base.copy(model = s.model.v.trim, effort = s.effort.v, maxTurns = s.maxTurns.v.toIntOption.getOrElse(60),
-      maxTokens = s.maxTokens.v.toIntOption.getOrElse(32000), baseContext = s.base.v, fallbacks = s.fallbacks.v, allowWrites = s.writes.v,
+      maxTokens = s.maxTokens.v.toIntOption.getOrElse(32000), baseContext = s.base.v, fallbacks = s.fallbacks.v, allowWrites = s.writes.v, webFetch = s.webFetch.v,
       requireApproval = s.approval.v, autoApproveTools = s.autoApprove.v.split("[\\s,]+").map(_.trim).filter(_.nonEmpty).toList,
       maxRunCostUsd = if (runCost.isEmpty) None else runCost.toDoubleOption.orElse(base.maxRunCostUsd)),
     s.trackers.v.map(t => TrackerSettings(t.name.v.trim, t.service.v.trim, t.project.v.trim, t.scope.v, t.notes.v, t.isDefault.v)))
@@ -73,6 +73,7 @@ val vars: String = "{" + "{tracker.service}}・{" + "{tracker.project}}"
     <label class="field"><span>承認なしで動かしてよいツール（1行に1つ. 例: skea__add_comment・skea__*・commit_and_push. エージェント専用アカウントで使うツールには効きません）</span>
       <textarea class="code" v-model="s.autoApprove" rows="3"></textarea></label>
     <label class="field"><span>1回の実行の費用の上限（ドル. 空なら上限なし）</span><input type="text" v-model="s.runCost" placeholder="10.00"></label>
+    <label class="row"><input type="checkbox" v-model="s.webFetch"> 会話に出てきた URL の中身を読む（web_fetch. 読みに行くのは Anthropic のサーバーなので、公開のページだけ. 社内のページ・ログインの要るページは読めません）</label>
     <label class="row"><input type="checkbox" v-model="s.fallbacks"> 安全のための判断で断られたとき、サーバー側で別のモデルに任せる（server-side fallback）</label>
     <h3>不具合・依頼の起票先</h3>
     <p class="small muted">エージェントは、依頼の対象に合う起票先を選びます（迷えば既定）。依頼の種類の手順からは、既定の起票先を <code>{{ vars }}</code> で参照します。</p>

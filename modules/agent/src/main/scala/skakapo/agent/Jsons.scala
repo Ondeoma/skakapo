@@ -16,6 +16,9 @@ object Jsons {
 
   def fromJsonValue(v: JsonValue): Json = parse(mapper.writeValueAsString(v)).getOrElse(Json.Null)
 
+  /** SDK のモデル（応答のブロックなど）を JSON にする. */
+  def of(v: AnyRef): Json = parse(mapper.writeValueAsString(v)).getOrElse(Json.Null)
+
   /** 会話（MessageParam の配列）を JSON にする（DB に保存して、別のノードが続きから読めるように）. */
   def encodeTranscript(ms: List[MessageParam]): Json = parse(mapper.writeValueAsString(ms.asJava)).getOrElse(Json.arr())
 

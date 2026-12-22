@@ -143,6 +143,7 @@ def toolLabel(e: EventDto): String = {
       case "str_replace_based_edit_tool" => s"ファイル: ${arg("command")} ${arg("path")}"
       case "checkout_repository"         => s"リポジトリを取り出す: ${arg("repository")}"
       case "git_log"                     => s"履歴を見る: ${arg("repository")}"
+      case "web_fetch"                   => s"Web のページを読む: ${arg("url")}"
       case other                         => other
     }
   }
