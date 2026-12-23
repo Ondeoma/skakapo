@@ -605,8 +605,10 @@ object Keys {
 /** 選べるモデル（ID, 表示名）. */
 object Models {
   val all: List[(String, String)] = List(
+    "claude-opus-5-6" -> "Claude Opus 5.6（新しい. 長い作業・開発向け. 費用は Opus 5.5 と同じ）",
     "claude-opus-5-5" -> "Claude Opus 5.5（既定. 性能と費用のつり合い）",
     "claude-fable-5-2" -> "Claude Fable 5.2（最も高性能. 費用が高い）",
+    "claude-sonnet-5-6" -> "Claude Sonnet 5.6（新しい. 速い・安い. 費用は Sonnet 5.5 と同じ）",
     "claude-sonnet-5-5" -> "Claude Sonnet 5.5（速い・安い）",
     "claude-haiku-5-5" -> "Claude Haiku 5.5（最も速い・安い. 簡単な依頼向け）"
   )
@@ -614,8 +616,10 @@ object Models {
 
   /** 100万トークンあたりの単価（ドル）: (入力, 出力, キャッシュの読み込み). キャッシュの書き込み（1時間）は入力の2倍. */
   private val prices: Map[String, (Double, Double, Double)] = Map(
+    "claude-opus-5-6" -> (4.0, 20.0, 0.20),
     "claude-opus-5-5" -> (4.0, 20.0, 0.20),
     "claude-fable-5-2" -> (8.0, 40.0, 0.20),
+    "claude-sonnet-5-6" -> (2.0, 10.0, 0.10),
     "claude-sonnet-5-5" -> (2.0, 10.0, 0.10),
     "claude-haiku-5-5" -> (0.10, 0.50, 0.01)
   )

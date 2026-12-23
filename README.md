@@ -22,7 +22,7 @@ Scala 3（http4s・doobie・PostgreSQL）、Claude API は [Anthropic の Java S
 - **管理画面**:
   - **エージェント**
     - 前提のコンテキスト（CLAUDE.md のように、すべての会話で最初に必ず読ませる）
-    - モデル（一覧から選ぶ: Claude Opus 5.5（既定）・Fable 5.2・Sonnet 5.5・Haiku 5.5）・考える深さ（effort）・ターンの上限・応答の最大トークン
+    - モデル（一覧から選ぶ: Claude Opus 5.6・Opus 5.5（既定）・Fable 5.2・Sonnet 5.6・Sonnet 5.5・Haiku 5.5. Opus 5.6 と Fable 5.2 は、Anthropic の側で30日のデータ保持が要る）・考える深さ（effort）・ターンの上限・応答の最大トークン
     - 書き込みを許すか
     - 会話に出てきた URL の中身を読むか（Claude API の web_fetch. 既定は読む. 読みに行くのは Anthropic のサーバーなので、公開のページだけ）
     - 書き込み・送信・削除のツールの承認（既定は「承認を求める」）・承認なしで動かしてよいツール・1回の実行の費用の上限

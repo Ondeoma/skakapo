@@ -1336,6 +1336,8 @@ class FlowSpec extends munit.CatsEffectSuite {
     assertEqualsDouble(Models.cost("claude-opus-5-5", 1000000, 0, 0, 0), 4.0, 1e-9)
     assertEqualsDouble(Models.cost("claude-opus-5-5", 0, 1000000, 0, 0), 20.0, 1e-9)
     assertEqualsDouble(Models.cost("claude-opus-5-5", 0, 0, 1000000, 1000000), 0.2 + 8.0, 1e-9)
+    assertEqualsDouble(Models.cost("claude-opus-5-6", 1000000, 1000000, 1000000, 1000000), 4.0 + 20.0 + 0.2 + 8.0, 1e-9)
+    assertEqualsDouble(Models.cost("claude-sonnet-5-6", 1000000, 1000000, 1000000, 1000000), 2.0 + 10.0 + 0.1 + 4.0, 1e-9)
     assertEqualsDouble(Models.cost("claude-haiku-5-5", 1000000, 1000000, 0, 0), 0.6, 1e-9)
     assertEquals(Usd.fmt(1.006), "$1.01")
     assertEquals(Usd.fmt(12.3), "$12.30")
