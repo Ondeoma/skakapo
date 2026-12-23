@@ -50,17 +50,11 @@ def busy = Store.busyCount
 def hasBusy = busy.mapC(_ > 0)
 def isAdmin = Store.me.mapC(_.exists(_.isAdmin))
 
-// ヘッダーのクレジットの表示: 上限があれば自分の残り、なければ今月使った額. 残りが2割を切ったら注意の色
-def creditText = Store.credit.mapC(_.fold("")(c => c.userRemaining.fold(s"今月 ${Usd.fmt(c.userUsed)}")(r => s"残り ${Usd.fmt(r)}")))
-def creditClass = Store.credit.mapC(_.fold("credit") { c =>
-  val low = c.userCap.exists(cap => c.userRemaining.exists(_ <= cap * 0.2)) || c.globalBudget.exists(b => c.globalRemaining.exists(_ <= b * 0.2))
-  if (c.blocked.isDefined) "credit out" else if (low) "credit low" else "credit"
-})
-def creditTitle = Store.credit.mapC(_.fold("") { c =>
-  val mine = c.userCap.fold(s"あなた: 今月 ${Usd.fmt(c.userUsed)} 使用（上限なし）")(cap => s"あなた: 残り ${Usd.fmt(c.userRemaining.getOrElse(0))} / 上限 ${Usd.fmt(cap)}（今月 ${Usd.fmt(c.userUsed)} 使用）")
-  val all = c.globalBudget.fold(s"全体: 今月 ${Usd.fmt(c.globalUsed)} 使用（予算なし）")(b => s"全体: 残り ${Usd.fmt(c.globalRemaining.getOrElse(0))} / 予算 ${Usd.fmt(b)}（今月 ${Usd.fmt(c.globalUsed)} 使用）")
-  s"$mine\n$all"
-})
+// ヘッダーのクレジットの表示: 上限があれば自分の残り、なければ使った額. どれかの枠の残りが2割を切ったら注意の色
+def creditText = Store.credit.mapC(_.fold("")(c => c.userRemaining.fold(s"使用 ${Usd.fmt(c.userUsed)}")(r => s"残り ${Usd.fmt(r)}")))
+def creditClass = Store.credit.mapC(_.fold("credit")(c =>
+  if (c.blocked.isDefined) "credit out" else if (c.pools.exists(_._2.low)) "credit low" else "credit"))
+def creditTitle = Store.credit.mapC(_.fold("")(_.pools.map((name, p) => s"$name: ${Fmt.pool(p)}・${Fmt.poolReset(p)}").mkString("\n")))
 def creditLines = creditTitle.mapC(_.split("\n").toList.filter(_.nonEmpty))
 
 def nav = Store.me.mapC(m => List("/" -> "依頼", "/connections" -> "連携") ++ (if (m.exists(_.isAdmin)) List("/admin" -> "管理") else Nil))

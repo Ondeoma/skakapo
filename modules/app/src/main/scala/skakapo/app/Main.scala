@@ -178,6 +178,7 @@ object Main extends IOApp.Simple {
             cfg.api.agentReady,
             sess,
             creditStore,
+            credits,
             cfg.api.devLogin
           ).routes
         // 知らせの受け口は Cookie を使わず署名付きの JWT で確かめるので、ログイン・CSRF の確認より前につなぐ

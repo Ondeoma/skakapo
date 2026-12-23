@@ -210,6 +210,7 @@ class FlowSpec extends munit.CatsEffectSuite {
           true,
           sess,
           creditStore,
+          credits,
           devUrls = false
         ).routes <+>
         new ComposeRoutes(
@@ -720,7 +721,7 @@ class FlowSpec extends munit.CatsEffectSuite {
       me <- json(user, Method.GET, "/api/me").map(_.as[MeDto].toOption.get)
       // 前のテストで使った額がある（管理者の画面の利用者ごとの一覧・全体）
       c0 <- json(admin, Method.GET, "/api/admin/credits")
-      _ = assert(c0.hcursor.get[Double]("used").exists(_ > 0), c0.noSpaces)
+      _ = assert(c0.hcursor.downField("budget").get[Double]("used").exists(_ > 0), c0.noSpaces)
       // 既定の上限を 0 にすると、依頼を始められない（402）
       st <- json(admin, Method.GET, "/api/admin/settings").map(_.as[AdminSettingsDto].toOption.get)
       _ <- json(
@@ -746,6 +747,32 @@ class FlowSpec extends munit.CatsEffectSuite {
         Some(AdminSettingsReq(st.agent.copy(monthlyBudgetUsd = Some(0.0)), st.trackers).asJson)
       )
       _ <- json(user, Method.POST, "/api/sessions", Some(start.asJson), Status.PaymentRequired)
+      // 枠ごと: プランのクレジットは、止める設定のときだけ断る. Anthropic の上限は必ず断る. 管理者でない人にも残りが見える
+      save = (a: AgentSettings, status: Status) =>
+        json(admin, Method.PUT, "/api/admin/settings", Some(AdminSettingsReq(a, st.trackers).asJson), status)
+      _ <- save(st.agent.copy(planCreditUsd = Some(0.0), planResetDay = 15), Status.Ok)
+      p1 <- json(user, Method.GET, "/api/me/credit").map(_.as[CreditDto].toOption.get)
+      _ = assertEquals((p1.plan.flatMap(_.remaining), p1.spend, p1.blocked), (Some(0.0), None, None))
+      _ = assert(p1.plan.exists(_.resetsAt.contains("-15T00:00")), p1.toString)
+      _ <- save(st.agent.copy(planCreditUsd = Some(0.0), planCreditStop = true), Status.Ok)
+      _ <- json(user, Method.POST, "/api/sessions", Some(start.asJson), Status.PaymentRequired)
+      _ <- save(st.agent.copy(spendLimitUsd = Some(0.0)), Status.Ok)
+      _ <- json(user, Method.POST, "/api/sessions", Some(start.asJson), Status.PaymentRequired)
+      _ <- save(st.agent.copy(budgetResetDay = 32), Status.BadRequest)
+      // 期間より前に使った額は、その枠にだけ数えない
+      _ <-
+        sql"insert into credit_usage (user_id, model, cost_usd, created_at) values (${me.id}, 'test', 1000, date_trunc('month', now() at time zone 'UTC') at time zone 'UTC' - interval '1 second')".update.run.transact(
+          fixture().xa
+        )
+      day = java.time.LocalDate.now(java.time.ZoneOffset.UTC).getDayOfMonth
+      _ <- save(
+        st.agent.copy(planCreditUsd = Some(5000.0), planResetDay = day % 28 + 1, spendLimitUsd = Some(5000.0)),
+        Status.Ok
+      )
+      p2 <- json(user, Method.GET, "/api/me/credit").map(_.as[CreditDto].toOption.get)
+      _ = assert(p2.spend.exists(_.used < 1000) && p2.globalUsed < 1000, p2.toString)
+      _ = if (day < 28) assert(p2.plan.exists(_.used >= 1000), p2.toString)
+      _ <- sql"delete from credit_usage where model = 'test'".update.run.transact(fixture().xa)
       // 元に戻す（既定に戻すと、既定の上限）
       _ <- json(admin, Method.PUT, "/api/admin/settings", Some(AdminSettingsReq(st.agent, st.trackers).asJson))
       _ <- call(admin, Method.PUT, s"/api/admin/credits/${me.id}", Some(UserCapReq(useDefault = true).asJson)).map(r =>

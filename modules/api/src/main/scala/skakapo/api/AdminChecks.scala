@@ -52,6 +52,13 @@ final class AdminChecks(dev: Boolean) {
       _ <- Check.text(a.baseContext, "前提のコンテキスト", 50000)
       b <- usd(a.monthlyBudgetUsd, "全体の月の予算")
       c <- usd(a.defaultUserCapUsd, "利用者ごとの上限の既定")
+      pc <- usd(a.planCreditUsd, "プランの API クレジット")
+      sl <- usd(a.spendLimitUsd, "Anthropic の月の上限")
+      _ <- Either.cond(
+        List(a.budgetResetDay, a.planResetDay).forall(d => d >= 1 && d <= 31),
+        (),
+        "更新日は 1〜31 にしてください"
+      )
       rc <- usd(a.maxRunCostUsd, "1回の実行の費用の上限")
       auto = a.autoApproveTools.map(_.trim).filter(_.nonEmpty).distinct
       _ <- Either.cond(
@@ -63,6 +70,8 @@ final class AdminChecks(dev: Boolean) {
       model = m,
       monthlyBudgetUsd = b,
       defaultUserCapUsd = c,
+      planCreditUsd = pc,
+      spendLimitUsd = sl,
       maxRunCostUsd = rc,
       autoApproveTools = auto
     )

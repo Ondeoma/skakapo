@@ -5,7 +5,7 @@ object ApiCatalog {
   final case class Endpoint(method: String, path: String, description: String)
   val all: List[Endpoint] = List(
     Endpoint("GET", "/api/me", "自分の情報"),
-    Endpoint("GET", "/api/me/credit", "今月のクレジット（自分の使った額・上限・残り、全体の予算と残り）"),
+    Endpoint("GET", "/api/me/credit", "クレジット（自分の使った額・上限・残り、全体の予算と残り、プランの API クレジット、Anthropic の月の上限、次の更新の日時）"),
     Endpoint("GET", "/api/me/context", "自分用の前提（エージェントに最初に読ませる文）"),
     Endpoint("PUT", "/api/me/context", "自分用の前提を変える {text}"),
     Endpoint("GET", "/api/request-types", "依頼の種類と、そのフォームの項目"),

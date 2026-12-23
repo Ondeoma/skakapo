@@ -313,7 +313,7 @@ final class Runner(sessions: SessionStore,
         note(s, "note", s"1回の実行のターンの上限（${a.maxTurns}）に達したので止めました。続けるには返事をしてください。")
           .as((RunStatus.Done, None))
       case false =>
-        // 送る前に、今月のクレジット（全体の予算・この利用者の上限）と、この実行の費用の上限を確かめる
+        // 送る前に、クレジット（全体の予算・この利用者の上限など）と、この実行の費用の上限を確かめる
         (credits.blocked(s.userId, a), sessions.runCost(r.id)).flatMapN {
           case (Some(msg), _) => fail(s, msg)
           case (None, cost) if a.maxRunCostUsd.exists(cost >= _) =>

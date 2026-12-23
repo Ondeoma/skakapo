@@ -31,6 +31,7 @@ final class AdminRoutes(config: ConfigStore,
                         agentReady: Boolean,
                         val sessions: SessionAuth,
                         creditStore: CreditStore,
+                        credits: skakapo.agent.Credits,
                         devUrls: Boolean) extends AdminSupport {
   private val checks = new AdminChecks(devUrls)
   import checks.*
@@ -90,19 +91,7 @@ final class AdminRoutes(config: ConfigStore,
     admin(req)(_ => nodes.stats.flatMap(Ok(_)))
 
   private def getAdminCredits(req: Request[IO]): IO[Response[IO]] =
-    admin(req)(_ =>
-      (config.agent, creditStore.perUser, creditStore.totals).flatMapN {
-        (a, rows, mt) =>
-          {
-            val (month, total) = mt
-            Ok(AdminCreditsDto(
-              month,
-              total,
-              rows.map((u, used, runs, ov) => UserCreditDto(u.brief, used, ov.getOrElse(a.defaultUserCapUsd), ov, runs))
-            ))
-          }
-      }
-    )
+    admin(req)(_ => credits.admin.flatMap(Ok(_)))
 
   private def putAdminCredit(req: Request[IO], uid: UUID): IO[Response[IO]] =
     admin(req)(me =>

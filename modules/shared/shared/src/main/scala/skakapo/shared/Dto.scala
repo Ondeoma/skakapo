@@ -639,8 +639,18 @@ final case class AgentSettings(
   baseContext: String = "",
   fallbacks: Boolean = true,
   allowWrites: Boolean = true,
-  /** 全体の月の予算（ドル. null を保存すると決めない. 保存していなければ既定の額） */
+  /** skakapo の全体の月の予算（ドル. null を保存すると決めない. 保存していなければ既定の額） */
   monthlyBudgetUsd: Option[Double] = Some(AgentSettings.DefaultBudgetUsd),
+  /** 予算と利用者ごとの上限を更新する日（毎月. 1〜31. その日がない月は最後の日. 0:00 UTC） */
+  budgetResetDay: Int = 1,
+  /** Claude のプラン（Max・Ultra・Team）に毎月付く API クレジット（ドル. null なら使っていない） */
+  planCreditUsd: Option[Double] = None,
+  /** プランの API クレジットが更新される日（プランの請求日. 1〜31） */
+  planResetDay: Int = 1,
+  /** プランの API クレジットを使い切ったら止める（外すと、買ったクレジットで続ける） */
+  planCreditStop: Boolean = false,
+  /** Anthropic の組織の月の上限（spend limit. ドル. null なら見張らない）. 更新は毎月1日 0:00 UTC で固定 */
+  spendLimitUsd: Option[Double] = None,
   /** 利用者ごとの月の上限の既定（ドル. null を保存すると上限なし. 人ごとに変えられる） */
   defaultUserCapUsd: Option[Double] = Some(AgentSettings.DefaultUserCapUsd),
   /** 1回の実行（利用者の発言1回）の費用の上限（ドル. null を保存すると上限なし） */
@@ -687,26 +697,54 @@ final case class AdminSettingsReq(agent: AgentSettings, trackers: List[TrackerSe
     Decoder
 
 /**
- * 今月のクレジット（Claude API の費用. ドル）の使った額と残り. 上限・予算が None なら決めていない（残りも None）.
- * Anthropic のアカウントの残高ではなく、skakapo が実行ごとに計算して積み上げた額.
+ * 月ごとに更新される枠1つ（ドル）. amount が None なら決めていない. resetsAt は次に更新される日時.
+ * stops: 使い切ったら依頼を止めるか.
  */
-final case class CreditDto(month: String,
+final case class CreditPoolDto(used: Double, amount: Option[Double], resetsAt: String, stops: Boolean)
+  derives Encoder.AsObject, Decoder {
+  def remaining: Option[Double] = amount.map(a => math.max(a - used, 0))
+  def exhausted: Boolean = remaining.exists(_ <= 0)
+
+  /** 残りが2割を切った. */
+  def low: Boolean = amount.exists(a => remaining.exists(_ <= a * 0.2))
+}
+
+/**
+ * Claude API の費用（ドル）の、使った額と残り. 上限・予算が None なら決めていない（残りも None）.
+ * Anthropic から読んだ残高ではなく、skakapo が実行ごとに計算して積み上げた額.
+ * user〜・global〜 は skakapo の予算（resetsAt に更新）. plan はプランの API クレジット、spend は Anthropic の月の上限（決めていれば）.
+ */
+final case class CreditDto(resetsAt: String,
                            userUsed: Double,
                            userCap: Option[Double],
                            userRemaining: Option[Double],
                            globalUsed: Double,
                            globalBudget: Option[Double],
-                           globalRemaining: Option[Double]) derives Encoder.AsObject, Decoder {
+                           globalRemaining: Option[Double],
+                           plan: Option[CreditPoolDto] = None,
+                           spend: Option[CreditPoolDto] = None) derives Encoder.AsObject, Decoder {
+
+  /** 画面に出す枠（表示名, 枠）. */
+  def pools: List[(String, CreditPoolDto)] =
+    List(
+      "あなた" -> CreditPoolDto(userUsed, userCap, resetsAt, stops = true),
+      "全体" -> CreditPoolDto(globalUsed, globalBudget, resetsAt, stops = true)
+    ) ++ plan.map("プランのクレジット" -> _) ++ spend.map("Anthropic の上限" -> _)
 
   /** 使えなくなった理由（使えるなら None）. */
-  def blocked: Option[String] =
-    if (globalRemaining.exists(_ <= 0)) Some(s"今月の全体の予算（${Usd.fmt(globalBudget.getOrElse(0.0))}）を使い切りました。管理者に連絡してください。")
+  def blocked: Option[String] = {
+    def over(p: Option[CreditPoolDto], what: String): Option[String] =
+      p.filter(x => x.stops && x.exhausted).map(x =>
+        s"$what（${Usd.fmt(x.amount.getOrElse(0.0))}）を使い切りました。管理者に連絡するか、次の更新まで待ってください。"
+      )
+    if (globalRemaining.exists(_ <= 0)) Some(s"全体の予算（${Usd.fmt(globalBudget.getOrElse(0.0))}）を使い切りました。管理者に連絡してください。")
     else if (userRemaining.exists(_ <= 0))
-      Some(s"今月のあなたの上限（${Usd.fmt(userCap.getOrElse(0.0))}）に達しました。管理者に上限を上げてもらうか、来月まで待ってください。")
-    else None
+      Some(s"あなたの上限（${Usd.fmt(userCap.getOrElse(0.0))}）に達しました。管理者に上限を上げてもらうか、次の更新まで待ってください。")
+    else over(spend, "Anthropic の月の上限").orElse(over(plan, "プランの API クレジット"))
+  }
 }
 
-/** 利用者ごとの今月の使った額と上限（管理画面）. capOverride: 既定から変えていれば Some（Some(None) は上限なし）. */
+/** 利用者ごとの今の期間に使った額と上限（管理画面）. capOverride: 既定から変えていれば Some（Some(None) は上限なし）. */
 final case class UserCreditDto(user: UserBrief,
                                used: Double,
                                cap: Option[Double],
@@ -714,9 +752,11 @@ final case class UserCreditDto(user: UserBrief,
                                runs: Int)
   derives Encoder.AsObject, Decoder
 
-/** 管理画面のクレジット: 今月（UTC）の全体の使った額と、利用者ごとの一覧. */
-final case class AdminCreditsDto(month: String, used: Double, users: List[UserCreditDto]) derives Encoder.AsObject,
-    Decoder
+/** 管理画面のクレジット: 枠ごとの使った額（決めていない枠も入れる）と、利用者ごとの一覧. */
+final case class AdminCreditsDto(budget: CreditPoolDto,
+                                 plan: CreditPoolDto,
+                                 spend: CreditPoolDto,
+                                 users: List[UserCreditDto]) derives Encoder.AsObject, Decoder
 
 /** 人ごとの上限を決める. useDefault なら既定に戻す. そうでなければ capUsd（None は上限なし）. */
 final case class UserCapReq(useDefault: Boolean, capUsd: Option[Double] = None) derives Encoder.AsObject,

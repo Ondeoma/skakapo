@@ -54,15 +54,7 @@ def empty(s: State) = list(s).mapC(_.isEmpty)
 def statusText(x: SessionDto): String = SessionStatus.label(x.status)
 def agentOff = Store.config.mapC(_.exists(c => !c.agentReady))
 def blocked = Store.credit.mapC(_.flatMap(_.blocked).getOrElse(""))
-def creditRows = Store.credit.mapC(_.toList.flatMap { c =>
-  List(
-    ("あなた", c.userCap.fold(s"上限なし（今月 ${Usd.fmt(c.userUsed)} 使用）")(cap => s"残り ${Usd.fmt(c.userRemaining.getOrElse(0))} / ${Usd.fmt(cap)}"), ratio(c.userUsed, c.userCap)),
-    ("全体", c.globalBudget.fold(s"予算なし（今月 ${Usd.fmt(c.globalUsed)} 使用）")(b => s"残り ${Usd.fmt(c.globalRemaining.getOrElse(0))} / ${Usd.fmt(b)}"), ratio(c.globalUsed, c.globalBudget)))
-})
-/** 使った割合（0〜100. 上限がなければ -1） */
-def ratio(used: Double, cap: Option[Double]): Int = cap.fold(-1)(c => if (c <= 0) 100 else math.min(100, math.round(used / c * 100).toInt))
-def barStyle(p: Int): String = s"width: ${math.max(p, 0)}%"
-def barClass(p: Int): String = if (p >= 100) "fill out" else if (p >= 80) "fill low" else "fill"
+def creditRows = Store.credit.mapC(_.toList.flatMap(_.pools))
 </script>
 
 <template>
@@ -88,10 +80,10 @@ def barClass(p: Int): String = if (p >= 100) "fill out" else if (p >= 80) "fill 
     <div v-if="creditRows.v.nonEmpty" class="panel credits">
       <div v-for="r in creditRows" class="crow">
         <span class="who">{{ r._1 }}</span>
-        <div class="bar"><div :class="barClass(r._3)" :style="barStyle(r._3)"></div></div>
-        <span class="small">{{ r._2 }}</span>
+        <div class="bar"><div :class='"fill " + Fmt.poolClass(r._2)' :style='"width: " + Fmt.poolPercent(r._2) + "%"'></div></div>
+        <span class="small amt">{{ Fmt.pool(r._2) }}<span class="muted reset">{{ Fmt.poolReset(r._2) }}</span></span>
       </div>
-      <p class="small muted note">今月の Claude API の費用（{{ AppNames.self }} がトークン数とモデルの単価から計算したもの）。毎月1日（UTC）に戻ります。</p>
+      <p class="small muted note">Claude API の費用です（{{ AppNames.self }} がトークン数とモデルの単価から計算したもの）。</p>
     </div>
     <div v-if="empty(s)" class="empty">
       <p v-if="s.archived">アーカイブした依頼はありません。</p>
@@ -142,14 +134,22 @@ def barClass(p: Int): String = if (p >= 100) "fill out" else if (p >= 80) "fill 
 .top { align-items: center; gap: .6rem; }
 .title { font-weight: 600; margin: .3rem 0 .1rem; color: var(--fg); }
 .warn { border-color: var(--warn); }
-.credits { display: flex; flex-direction: column; gap: .35rem; margin-bottom: .8rem; padding: .7rem 1rem; }
-.crow { display: grid; grid-template-columns: 3.5rem minmax(80px, 1fr) auto; gap: .7rem; align-items: center; }
+.credits { margin-bottom: .8rem; padding: .7rem 1rem; }
+.credits { display: grid; grid-template-columns: auto minmax(60px, 1fr) auto; gap: .35rem .8rem; }
+.crow { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; }
+.amt { text-align: right; white-space: nowrap; }
+.reset { margin-left: .7rem; }
+@media (max-width: 640px) {
+  .crow { grid-template-columns: 1fr auto; gap: .2rem .6rem; }
+  .crow .bar { grid-column: 1 / -1; grid-row: 2; }
+  .reset { display: block; margin: 0; }
+}
 .crow .who { font-size: .85rem; font-weight: 600; }
 .bar { height: 6px; border-radius: 999px; background: var(--hover); overflow: hidden; box-shadow: inset 0 0 0 1px var(--line); }
 .fill { height: 100%; border-radius: 999px; background: var(--grad); box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 45%, transparent); }
 .fill.low { background: var(--warn); }
 .fill.out { background: var(--danger); }
-.note { margin: .2rem 0 0; }
+.note { grid-column: 1 / -1; margin: .2rem 0 0; }
 .nudge { margin-bottom: .8rem; padding: .75rem 1rem; border-radius: 16px;
   border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line));
   background: color-mix(in srgb, var(--accent) 10%, var(--card)); }
