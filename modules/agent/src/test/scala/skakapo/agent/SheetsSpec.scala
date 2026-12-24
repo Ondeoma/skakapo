@@ -144,6 +144,17 @@ class SheetsSpec extends CatsEffectSuite {
     ).left.exists(_.contains("開けません")))
   }
 
+  test("書く: シート全体のような広い範囲は、セルの数の上限で断る（桁あふれですり抜けない）") {
+    def run(op: String) = Sheets.edit(sample, List(j(op)))
+    for (r <- List("A1:XFD1048576", "A:XFD", "1:1048576"))
+      for (op <- List("style", "clear"))
+        assert(run(s"""{"op":"$op","sheet":"売上","range":"$r","bold":true}""").left.exists(_.contains("個まで")), s"$op $r")
+    assert(run("""{"op":"row_height","sheet":"売上","rows":"1:1000000","height":20}""").left.exists(_.contains("個まで")))
+    assert(run("""{"op":"row_height","sheet":"売上","rows":"99999999999","height":20}""").isLeft)
+    assert(run("""{"op":"delete_rows","sheet":"売上","rows":"2:1048576"}""").isRight)
+    assert(run("""{"op":"merge","sheet":"売上","range":"A1:Z1000000"}""").isRight)
+  }
+
   test("作る: シートと行を入れ、書式も整えられる（xlsx・xls）. xlsm は作れない") {
     val sheets = List("名簿" -> List(List("名前".asJson, "年".asJson), List("山田".asJson, 30.asJson)))
     val style = List(j("""{"op":"style","sheet":"名簿","range":"A1:B1","fill":"lightblue","border":"thin"}"""))
@@ -181,7 +192,8 @@ class SheetsSpec extends CatsEffectSuite {
     assertEquals(Sheets.safeName("../../etc/売上.xlsx"), "売上.xlsx")
     assertEquals(Sheets.safeName("a\\b\u0001c.xls"), "bc.xls")
     assertEquals(Sheets.safeName(".."), "file")
-    assertEquals(Sheets.attachmentPath("表.xlsx"), "/workspace/attachments/表.xlsx")
+    val id = java.util.UUID.fromString("0f3a1b2c-0000-4000-8000-000000000001")
+    assertEquals(Sheets.attachmentPath(id, "表.xlsx"), "/workspace/attachments/0f3a1b2c/表.xlsx")
     assertEquals(Sheets.formatOf("A.XLSX"), Some(Sheets.Format.Xlsx))
     assertEquals(Sheets.formatOf("a.csv"), None)
   }

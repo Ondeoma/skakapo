@@ -76,20 +76,20 @@ def send(s: State): Unit = s.chosen.v.foreach { t =>
       <template v-for="f in fields(s)">
         <label class="field">
           <span>{{ label(f) }}</span>
-          <textarea v-if='f.kind == "textarea"' :value="value(s, f.name)" @input="set(s, f.name, Dom.value(event))" rows="5" :placeholder="f.placeholder"></textarea>
-          <select v-else-if='f.kind == "select"' :value="value(s, f.name)" @change="set(s, f.name, Dom.value(event))">
+          <textarea v-if='f.kind == "textarea"' :value="value(s, f.name)" @input="set(s, f.name, event.value)" rows="5" :placeholder="f.placeholder"></textarea>
+          <select v-else-if='f.kind == "select"' :value="value(s, f.name)" @change="set(s, f.name, event.value)">
             <option value="">（選ぶ）</option>
             <option v-for="o in f.options" :value="o">{{ o }}</option>
           </select>
-          <select v-else-if='f.kind == "service"' :value="value(s, f.name)" @change="set(s, f.name, Dom.value(event))">
+          <select v-else-if='f.kind == "service"' :value="value(s, f.name)" @change="set(s, f.name, event.value)">
             <option value="">（選ぶ）</option>
             <option v-for="o in serviceOptions(s)" :value="o._1">{{ o._2 }}</option>
           </select>
-          <select v-else-if='f.kind == "repository"' :value="value(s, f.name)" @change="set(s, f.name, Dom.value(event))">
+          <select v-else-if='f.kind == "repository"' :value="value(s, f.name)" @change="set(s, f.name, event.value)">
             <option value="">（選ぶ）</option>
             <option v-for="r in s.repos" :value="r.name">{{ r.name }}{{ if (r.description.nonEmpty) s"（${r.description.take(40)}）" else "" }}</option>
           </select>
-          <input v-else type="text" :value="value(s, f.name)" @input="set(s, f.name, Dom.value(event))" :placeholder="f.placeholder" maxlength="1000">
+          <input v-else type="text" :value="value(s, f.name)" @input="set(s, f.name, event.value)" :placeholder="f.placeholder" maxlength="1000">
           <span v-if="f.help.nonEmpty" class="small muted">{{ f.help }}</span>
         </label>
         <p v-if='f.kind == "service" && notConnected(s, f.name).v.isDefined' class="small warn-text">

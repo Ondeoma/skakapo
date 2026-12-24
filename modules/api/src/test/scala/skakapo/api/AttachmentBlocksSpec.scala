@@ -22,7 +22,10 @@ class AttachmentBlocksSpec extends munit.FunSuite {
 
   test("ログの色の指定は取り除き、少しの制御文字は落として読む. バイナリは読まない") {
     val log = "\u001b[32m2026-12-21T10:15:30+09:00 INFO\u001b[0m 起動しました\n"
-    assertEquals(read(log.getBytes(StandardCharsets.UTF_8)).map(_.text), Some("2026-12-21T10:15:30+09:00 INFO 起動しました\n"))
+    assertEquals(
+      read(log.getBytes(StandardCharsets.UTF_8)).map(_.text),
+      Some("2026-12-21T10:15:30+09:00 INFO 起動しました\n")
+    )
     val bell = ("あ" * 200 + "\u0007").getBytes(StandardCharsets.UTF_8)
     assertEquals(read(bell).map(_.text), Some("あ" * 200))
     assertEquals(read(Array[Byte](0, 1, 2, -1, -2)), None)

@@ -84,11 +84,10 @@ def send(s: State, props: Props): Unit = {
   }
 }
 
-/** Enter で送る. Shift+Enter は改行. 日本語の変換を確定する Enter（変換中. Safari は keyCode 229）では送らない. */
+/** Enter で送る. Shift+Enter は改行. 日本語の変換を確定する Enter では送らない（.noime）. */
 def key(s: State, props: Props, e: dom.Event): Unit = {
   val k = e.asInstanceOf[dom.KeyboardEvent]
-  val composing = k.asInstanceOf[scala.scalajs.js.Dynamic].isComposing.asInstanceOf[scala.scalajs.js.UndefOr[Boolean]].getOrElse(false) || k.keyCode == 229
-  if (k.key == "Enter" && !k.shiftKey && !composing) { e.preventDefault(); send(s, props) }
+  if (k.key == "Enter" && !k.shiftKey) { e.preventDefault(); send(s, props) }
 }
 
 // 題名を変える（変えたら、エージェントはもう題名を決めない）
@@ -207,7 +206,7 @@ def attachments(e: EventDto): List[AttachmentDto] = e.data.hcursor.get[List[Atta
         </div>
       </div>
       <form class="composer panel" @submit.prevent="send(s, props)" @paste="s.attach.paste(event)" @dragover.prevent="()" @drop="s.attach.drop(event)">
-        <textarea v-model="s.text" rows="3" placeholder="返事・追加の指示（Enter で送る・Shift+Enter で改行）" @keydown="key(s, props, event)" :disabled="busy(s).v"></textarea>
+        <textarea v-model="s.text" rows="3" placeholder="返事・追加の指示（Enter で送る・Shift+Enter で改行）" @keydown.noime="key(s, props, event)" :disabled="busy(s).v"></textarea>
         <AttachList v-if="!busy(s).v" :attach="s.attach" :compact="true" />
         <div class="row">
           <button v-if="busy(s)" type="button" class="danger" @click="stop(s, props)">止める</button>

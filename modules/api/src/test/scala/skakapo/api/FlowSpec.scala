@@ -1234,9 +1234,14 @@ class FlowSpec extends munit.CatsEffectSuite {
         List("text", "text", "")
       )
       _ =
-        assert(content.downN(0).get[String]("text").exists(_.contains("/workspace/attachments/売上.xlsx")), content.focus)
+        assert(
+          content.downN(0).get[String]("text").exists(_.contains(Sheets.attachmentPath(att.id, "売上.xlsx"))),
+          content.focus
+        )
       _ <- idle(user, s.id)
-      placed = fixture().work.resolve("sessions").resolve(s.id.toString).resolve("attachments").resolve("売上.xlsx")
+      placed = fixture().work.resolve(
+        "sessions"
+      ).resolve(s.id.toString).resolve("attachments").resolve(att.id.toString.take(8)).resolve("売上.xlsx")
       _ = assert(java.nio.file.Files.exists(placed), placed)
       _ = assertEquals(java.nio.file.Files.readAllBytes(placed).toList, xlsx.toList)
       owner <- store.find(s.id).map(_.get.userId)
@@ -1337,7 +1342,11 @@ class FlowSpec extends munit.CatsEffectSuite {
     assertEqualsDouble(Models.cost("claude-opus-5-5", 0, 1000000, 0, 0), 20.0, 1e-9)
     assertEqualsDouble(Models.cost("claude-opus-5-5", 0, 0, 1000000, 1000000), 0.2 + 8.0, 1e-9)
     assertEqualsDouble(Models.cost("claude-opus-5-6", 1000000, 1000000, 1000000, 1000000), 4.0 + 20.0 + 0.2 + 8.0, 1e-9)
-    assertEqualsDouble(Models.cost("claude-sonnet-5-6", 1000000, 1000000, 1000000, 1000000), 2.0 + 10.0 + 0.1 + 4.0, 1e-9)
+    assertEqualsDouble(
+      Models.cost("claude-sonnet-5-6", 1000000, 1000000, 1000000, 1000000),
+      2.0 + 10.0 + 0.1 + 4.0,
+      1e-9
+    )
     assertEqualsDouble(Models.cost("claude-haiku-5-5", 1000000, 1000000, 0, 0), 0.6, 1e-9)
     assertEquals(Usd.fmt(1.006), "$1.01")
     assertEquals(Usd.fmt(12.3), "$12.30")
@@ -1645,7 +1654,9 @@ class FlowSpec extends munit.CatsEffectSuite {
       done <-
       (IO.sleep(500.millis) *>
         sql"select status, error from run where id = $queued"
-          .query[(String, Option[String])].unique.transact(xa)).iterateUntil(_._1 != "queued").timeout(30.seconds)
+          .query[(String, Option[String])].unique.transact(xa)).iterateUntil(r =>
+        r._1 != "queued" && r._1 != "running"
+      ).timeout(30.seconds)
       _ = assert(done._1 == "failed" && done._2.exists(_.contains("IdP")), done)
       // 照らし合わせる sub に入る（開発用のログインの sub は入らない）
       subs <- users.oidcSubs

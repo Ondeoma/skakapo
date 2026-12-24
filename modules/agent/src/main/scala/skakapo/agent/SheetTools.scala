@@ -37,7 +37,7 @@ final class SheetTools(ws: Workspace,
                                   node: Option[FileNode])
 
   private val where: String =
-    "/workspace/… のパス（会話に添付したファイルは /workspace/attachments/<ファイル名>）" +
+    "/workspace/… のパス（会話に添付したファイルは /workspace/attachments/ の下. 正確なパスは添付の案内にある）" +
       services.map(l => s"、または ${l.service.key}:/フォルダ/ファイル名・${l.service.key}:<ファイルの ID>（${l.service.name} のファイル）")
         .mkString
 

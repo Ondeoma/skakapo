@@ -85,7 +85,7 @@ def setDetails(on: Boolean): Unit =
     </section>
     <section class="panel">
       <h2>依頼の画面</h2>
-      <label class="row"><input type="checkbox" :checked="details.v" @change="setDetails(Dom.checked(event))">
+      <label class="row"><input type="checkbox" :checked="details.v" @change="setDetails(event.checked)">
         細かい進捗を表示する（エージェントのツールの呼び出しと結果・作業の状態）</label>
       <p class="small muted">表示しないときは、エージェントの返事と、作業中であることだけを出します。どの端末でも同じ設定になります。</p>
     </section>

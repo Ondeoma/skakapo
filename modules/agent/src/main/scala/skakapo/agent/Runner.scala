@@ -164,7 +164,7 @@ final class Runner(sessions: SessionStore,
    */
   private def placeAttachments(s: AgentSession, ws: Workspace): IO[Unit] =
     sessions.spreadsheetAttachments(s.id).flatMap(_.traverse_ { (id, name) =>
-      IO.fromEither(ws.resolve(Sheets.attachmentPath(name)).left.map(new IllegalArgumentException(_))).flatMap(p =>
+      IO.fromEither(ws.resolve(Sheets.attachmentPath(id, name)).left.map(new IllegalArgumentException(_))).flatMap(p =>
         IO.blocking(java.nio.file.Files.exists(p)).ifM(
           IO.unit,
           sessions.attachment(id, s.userId).flatMap(_.traverse_((_, _, data) =>

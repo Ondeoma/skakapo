@@ -278,7 +278,8 @@ final class SessionRoutes(store: SessionStore,
       config.requestType(s.requestType),
       if after <= 0 then store.latestEvents(s.id) else store.events(s.id, after),
       store.latestRun(s.id),
-      if after <= 0 then IO.pure(Some(s)) else store.find(s.id),
+      // 実行を読んだ後に読み直す（s のままだと、実行は終わったのに会話は実行中、という食い違いを返すことがある）
+      store.find(s.id),
       store.pendingApprovals(s.id)
     )
       .flatMapN {

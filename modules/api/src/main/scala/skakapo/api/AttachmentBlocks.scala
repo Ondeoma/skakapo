@@ -51,7 +51,8 @@ object AttachmentBlocks {
   private val Ansi = "\u001b\\[[0-?]*[ -/]*[@-~]".r
 
   private def strict(cs: Charset, data: Array[Byte]): Option[String] =
-    try Some(cs.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+    try
+      Some(cs.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
         .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(data)).toString)
     catch case _: CharacterCodingException => None
 
@@ -67,8 +68,10 @@ object AttachmentBlocks {
       else if data.contains(0.toByte) then None
       else {
         // ISO-2022-JP（JIS. メールに多い）は 7 ビットなので UTF-8 としても読めてしまう. 漢字に入る印（ESC $ B・ESC $ @）があれば先に試す
-        val jis = data.indexOfSlice(Array[Byte](0x1b, '$', 'B')) >= 0 || data.indexOfSlice(Array[Byte](0x1b, '$', '@')) >= 0
-        val order = if jis then japanese.filter(_.name == "ISO-2022-JP") :+ Utf8 else Utf8 :: japanese.filter(_.name != "ISO-2022-JP")
+        val jis = data.indexOfSlice(Array[Byte](0x1b, '$', 'B')) >= 0 ||
+          data.indexOfSlice(Array[Byte](0x1b, '$', '@')) >= 0
+        val order = if jis then japanese.filter(_.name == "ISO-2022-JP") :+ Utf8
+        else Utf8 :: japanese.filter(_.name != "ISO-2022-JP")
         order.iterator.flatMap(cs => strict(cs, data).map(_ -> cs)).nextOption()
       }
     read.flatMap { (raw, cs) =>
@@ -81,7 +84,8 @@ object AttachmentBlocks {
   private def label(a: AttachmentDto, k: Kind): String = k match {
     case Kind.Image => "画像として添付"
     case Kind.Pdf => "PDF の文書として添付"
-    case Kind.Sheet => s"表計算のファイル。${Sheets.attachmentPath(a.name)} に置いてあり、read_spreadsheet・edit_spreadsheet で読み書きできます"
+    case Kind.Sheet =>
+      s"表計算のファイル。${Sheets.attachmentPath(a.id, a.name)} に置いてあり、read_spreadsheet・edit_spreadsheet で読み書きできます"
     case Kind.Text => "文字のファイルとして添付"
     case Kind.Other => "この種類は中身を読めません"
   }

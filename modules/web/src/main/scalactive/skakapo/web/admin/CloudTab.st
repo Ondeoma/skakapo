@@ -92,11 +92,11 @@ def secretLabel(e: Edit, label: String): String = if (e.hasSecret) s"$label（�
           <select v-model="e.provider"><option v-for="p in CloudProvider.all" :value="p">{{ CloudProvider.label(p) }}</option></select></label>
       </div>
       <label v-for="f in configFields(e)" class="field"><span>{{ f._2 }}</span>
-        <input type="text" :value="get(e.config, f._1)" @input="set(e.config, f._1, Dom.value(event))" :required="f._3" autocomplete="off" spellcheck="false"></label>
+        <input type="text" :value="get(e.config, f._1)" @input="set(e.config, f._1, event.value)" :required="f._3" autocomplete="off" spellcheck="false"></label>
       <label v-for="f in secretFields(e)" class="field"><span>{{ secretLabel(e, f._2) }}</span>
-        <textarea v-if='f._1 == "serviceAccountJson"' class="code" rows="5" :value="get(e.secrets, f._1)" @input="set(e.secrets, f._1, Dom.value(event))"
+        <textarea v-if='f._1 == "serviceAccountJson"' class="code" rows="5" :value="get(e.secrets, f._1)" @input="set(e.secrets, f._1, event.value)"
           :required="f._3 && !e.hasSecret" autocomplete="off" spellcheck="false" placeholder='{"type": "service_account", ...}'></textarea>
-        <input v-else type="password" :value="get(e.secrets, f._1)" @input="set(e.secrets, f._1, Dom.value(event))"
+        <input v-else type="password" :value="get(e.secrets, f._1)" @input="set(e.secrets, f._1, event.value)"
           :required="f._3 && !e.hasSecret" autocomplete="new-password"></label>
       <label class="field"><span>説明・決まり（エージェントに伝える. 例: 本番の環境. 読み取りの調査だけに使い、変更は頼まれたときだけ）</span>
         <textarea v-model="e.notes" rows="3"></textarea></label>

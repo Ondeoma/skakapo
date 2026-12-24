@@ -226,10 +226,10 @@ def serviceKeys(s: State) = s.services.mapC(_.map(_.key))
     <h2>{{ if (e.id.isDefined) "リポジトリの編集" else "リポジトリを追加" }}</h2>
     <form @submit.prevent="save(s, e)">
       <label class="field"><span>push・プルリクエストの名義</span>
-        <select :value="e.account.v" @change="pickAccount(s, e, Dom.value(event))"><option value="">利用者の GitHub との連携（開発者向け）</option>
+        <select :value="e.account.v" @change="pickAccount(s, e, event.value)"><option value="">利用者の GitHub との連携（開発者向け）</option>
           <option v-for="a in s.accounts" :value="a.id.toString" :selected="e.account.v == a.id.toString">共有アカウント: {{ a.name }}（{{ GitProvider.label(a.provider) }}）</option></select></label>
       <label v-if="s.remote.mapC(_.nonEmpty)" class="field"><span>リポジトリを選ぶ（名前・URL・ブランチ・説明を埋めます）</span>
-        <select @change="pickRemote(s, e, Dom.value(event))"><option value="">選んでください</option>
+        <select @change="pickRemote(s, e, event.value)"><option value="">選んでください</option>
           <option v-for="r in s.remote" :value="r.fullName">{{ r.fullName }}</option></select></label>
       <p v-if="s.remoteMsg.mapC(_.nonEmpty)" class="small muted">{{ s.remoteMsg }}</p>
       <div class="row">

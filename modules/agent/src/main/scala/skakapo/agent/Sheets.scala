@@ -68,7 +68,9 @@ object Sheets {
   }
 
   /** 添付したファイルの、エージェントから見たパス. */
-  def attachmentPath(name: String): String = s"/workspace/$AttachmentDir/${safeName(name)}"
+  /** 同じ名前のファイルを添付し直しても古いものと混ざらないよう、添付ごとのフォルダーに分ける. */
+  def attachmentPath(id: java.util.UUID, name: String): String =
+    s"/workspace/$AttachmentDir/${id.toString.take(8)}/${safeName(name)}"
 
   // ---------------------------------------------------------------- 共通
 
@@ -447,10 +449,10 @@ object Sheets {
     private val dates = mutable.Map.empty[(Int, String), CellStyle]
     val notes: mutable.LinkedHashSet[String] = mutable.LinkedHashSet.empty
     private val ver = wb.getSpreadsheetVersion
-    var touched = 0
+    private var touched = 0L
 
-    private def count(n: Long): Either[String, Unit] = {
-      touched += n.toInt
+    def count(n: Long): Either[String, Unit] = {
+      touched += math.min(n, MaxTouched + 1L)
       Either.cond(n <= MaxTouched && touched <= MaxTouched, (), s"1 回に書く・書式を変えるセルは ${MaxTouched} 個までです")
     }
 
@@ -602,8 +604,6 @@ object Sheets {
         }
       )
 
-    private def cells(a: CellRangeAddress): Long = a.getNumberOfCells.toLong
-
     def style(sh: Sheet, a: CellRangeAddress, s: StyleSpec): Either[String, Unit] =
       if s.isEmpty then Left("style に変える書式（fill・font_color・bold など）を 1 つ以上指定してください")
       else
@@ -622,6 +622,10 @@ object Sheets {
       )
   }
 
+  /** 範囲のセルの数（POI の getNumberOfCells は Int の掛け算で、シート全体だと桁あふれして 0 になる）. */
+  private def cells(a: CellRangeAddress): Long =
+    (a.getLastRow - a.getFirstRow + 1L) * (a.getLastColumn - a.getFirstColumn + 1L)
+
   /** 列の指定（B・A:C）を、列の番号の範囲にする. */
   private def columns(s: String): Either[String, Range] = {
     val t = s.trim.toUpperCase
@@ -634,12 +638,15 @@ object Sheets {
   }
 
   /** 行の指定（3・2:5. 1 から数える）を、行の番号（0 から）の範囲にする. */
-  private def rowsOf(s: String): Either[String, Range] = {
+  private def rowsOf(s: String, v: SpreadsheetVersion): Either[String, Range] = {
     val t = s.trim
     if !t.matches("[0-9]+(:[0-9]+)?") then Left(s"行「$s」が読めません（3・2:5 のように書いてください）")
     else {
-      val p = t.split(':').map(_.toInt)
-      Either.cond(p.head >= 1 && p.head <= p.last, (p.head - 1) to (p.last - 1), s"行「$s」が正しくありません")
+      val p = t.split(':').toList.map(_.toIntOption.filter(n => n >= 1 && n <= v.getLastRowIndex + 1))
+      (p.head, p.last) match {
+        case (Some(from), Some(to)) if from <= to => Right((from - 1) to (to - 1))
+        case _ => Left(s"行「$s」が正しくありません")
+      }
     }
   }
 
@@ -689,9 +696,9 @@ object Sheets {
       case "delete_rows" =>
         for {
           sh <- sheet
-          rs <- need("rows").flatMap(rowsOf)
+          rs <- need("rows").flatMap(rowsOf(_, ver))
         } yield {
-          rs.foreach(i => Option(sh.getRow(i)).foreach(sh.removeRow))
+          (rs.head to math.min(rs.last, sh.getLastRowNum)).foreach(i => Option(sh.getRow(i)).foreach(sh.removeRow))
           // 消した行と重なる結合は外す
           sh.getMergedRegions.asScala.zipWithIndex.filter((m, _) => m.getFirstRow <= rs.last && m.getLastRow >= rs.head)
             .map(_._2).sorted.reverse.foreach(sh.removeMergedRegion)
@@ -718,8 +725,9 @@ object Sheets {
       case "row_height" =>
         for {
           sh <- sheet
-          rs <- need("rows").flatMap(rowsOf)
+          rs <- need("rows").flatMap(rowsOf(_, ver))
           h <- a.get[Double]("height").toOption.filter(x => x > 0 && x <= 409).toRight("height（ポイント. 409 まで）を指定してください")
+          _ <- w.count(rs.size.toLong)
         } yield {
           rs.foreach(i => Option(sh.getRow(i)).getOrElse(sh.createRow(i)).setHeightInPoints(h.toFloat))
           s"${at(sh)}の ${rs.head + 1}〜${rs.last + 1} 行目の高さを ${h}pt にしました"
@@ -728,7 +736,7 @@ object Sheets {
         for {
           sh <- sheet
           r <- range
-          _ <- Either.cond(r.getNumberOfCells >= 2, (), "結合するには 2 つ以上のセルの範囲を指定してください")
+          _ <- Either.cond(cells(r) >= 2, (), "結合するには 2 つ以上のセルの範囲を指定してください")
           _ <- (try Right(sh.addMergedRegion(r))
           catch case NonFatal(e) => Left(s"${rangeText(r)} を結合できません（${msg(e)}）"))
         } yield s"${at(sh)}の ${rangeText(r)} を結合しました"
