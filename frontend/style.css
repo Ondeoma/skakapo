@@ -6,7 +6,7 @@
   /* 地と文字 */
   --bg: light-dark(#f3f6fb, #05080f);
   --fg: light-dark(#0b1324, #e4ecf7);
-  --muted: light-dark(#5a6a82, #8798b3);
+  --muted: light-dark(#45546b, #afbcd1);
   --line: light-dark(rgba(20, 50, 100, .13), rgba(120, 175, 255, .14));
   --hover: light-dark(rgba(8, 145, 178, .07), rgba(56, 189, 248, .08));
   /* 差し色: シアンとバイオレット（ロゴの虹色になじむ）. --grad は主ボタン・強調の線に使う */
@@ -39,7 +39,7 @@
 /* light-dark() に対応していない古いブラウザでは、ライトの色を使う */
 @supports not (color: light-dark(#000, #fff)) {
   :root {
-    --bg: #f3f6fb; --fg: #0b1324; --muted: #5a6a82; --line: rgba(20, 50, 100, .13); --hover: rgba(8, 145, 178, .07);
+    --bg: #f3f6fb; --fg: #0b1324; --muted: #45546b; --line: rgba(20, 50, 100, .13); --hover: rgba(8, 145, 178, .07);
     --accent: #0786a6; --accent-2: #7c3aed; --accent-weak: rgba(7, 134, 166, .11); --on-accent: #ffffff;
     --danger: #e11d48; --ok: #059669; --warn: #d97706; --info: #2563eb;
     --card: rgba(255, 255, 255, .74); --side: rgba(236, 242, 250, .85); --surface: #ffffff; --field: rgba(255, 255, 255, .8);
@@ -81,6 +81,8 @@ button, .btn {
 button:hover, .btn:hover { background: var(--hover); border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); text-decoration: none; }
 button:active, .btn:active { transform: translateY(1px); }
 button:disabled { opacity: .5; cursor: default; }
+/* 入力欄の案内の字（既定の色は暗い地で読みにくい） */
+::placeholder { color: var(--muted); opacity: .85; }
 button.primary, .btn.primary { background: var(--grad); border-color: transparent; color: var(--on-accent); font-weight: 600; }
 button.primary:hover, .btn.primary:hover { box-shadow: var(--glow); filter: brightness(1.05); }
 button.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
