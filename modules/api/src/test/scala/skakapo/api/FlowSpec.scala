@@ -1720,4 +1720,11 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ <- bearer(tok, Method.GET, "/api/me").map(assertEquals(_, Status.Ok))
     } yield ()
   }
+
+  test("値の変更の知らせで、名前・メールアドレス・画像をログインを待たずに合わせる") {
+    val xa = fixture().xa
+    oidcPerson("名前を変える人").flatMap(p =>
+      sbirds.testkit.IdpUpdatedCheck(xa, new IdpUserEvents(new UserStore(xa)), p._1.sub)
+    )
+  }
 }

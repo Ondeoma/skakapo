@@ -23,7 +23,7 @@ val http4sServer = Seq(
 lazy val sbirdsLib = sys.env
   .get("SBIRDS_LIB")
   .map(p => file(p).getCanonicalFile.toURI)
-  .getOrElse(uri("https://github.com/Ondeoma/sbirds-lib.git#v0.5.61"))
+  .getOrElse(uri("https://github.com/Ondeoma/sbirds-lib.git#v0.5.64"))
 lazy val libSharedJVM = ProjectRef(sbirdsLib, "sharedJVM")
 lazy val libSharedJS = ProjectRef(sbirdsLib, "sharedJS")
 lazy val libObserve = ProjectRef(sbirdsLib, "observe")
@@ -37,6 +37,7 @@ lazy val libDb = ProjectRef(sbirdsLib, "db")
 lazy val libNet = ProjectRef(sbirdsLib, "net")
 lazy val libOauth = ProjectRef(sbirdsLib, "oauth")
 lazy val libLinks = ProjectRef(sbirdsLib, "links")
+lazy val libTestkit = ProjectRef(sbirdsLib, "testkit")
 
 lazy val commonTest = Seq(
   libraryDependencies ++= Seq(
@@ -121,7 +122,19 @@ lazy val agent = (project in file("modules/agent"))
   )
 
 lazy val api = (project in file("modules/api"))
-  .dependsOn(core, db, auth, agent, shared.jvm, libObserve, libHttp, libMcp, libPush, devidp % "test->compile")
+  .dependsOn(
+    core,
+    db,
+    auth,
+    agent,
+    shared.jvm,
+    libObserve,
+    libHttp,
+    libMcp,
+    libPush,
+    devidp % "test->compile",
+    libTestkit % Test
+  )
   .settings(commonTest)
   .settings(
     libraryDependencies ++= http4sServer
