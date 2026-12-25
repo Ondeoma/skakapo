@@ -32,7 +32,7 @@ def slots(n: NodeDto): String = s"${n.active} / ${n.slots}"
             <td class="num">{{ slots(n) }}</td>
             <td>{{ n.version }}</td>
             <td>{{ Fmt.dateTime(n.startedAt) }}</td>
-            <td>{{ Fmt.ago(n.seenAt) }}</td>
+            <td :title="Fmt.dateTime(n.seenAt)">{{ Fmt.ago(n.seenAt) }}</td>
           </tr>
         </tbody>
       </table>

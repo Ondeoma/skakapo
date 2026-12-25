@@ -5,7 +5,7 @@ import skakapo.shared.{CreditPoolDto, Usd}
 /** 表示の書式. */
 object Fmt {
   // 日時（ISO 8601 の文字列）の表示は共通（sbirds-lib）
-  export sbirds.web.IsoDates.{ago, dateTime, span, time}
+  export sbirds.web.IsoDates.{ago, at, dateTime, span, time}
 
   /** 状態の色の class. */
   def statusClass(s: String): String = s"st st-$s"

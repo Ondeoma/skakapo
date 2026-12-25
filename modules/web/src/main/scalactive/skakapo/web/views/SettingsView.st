@@ -93,6 +93,7 @@ def setDetails(on: Boolean): Unit =
       <h2>表示（この端末）</h2>
       <label class="field"><span>画面の色</span>
         <select v-model="s.theme"><option v-for="t in Theme.options" :value="t._1">{{ t._2 }}</option></select></label>
+      <TimeSettings />
     </section>
     <section class="panel">
       <h2>プッシュ通知</h2>

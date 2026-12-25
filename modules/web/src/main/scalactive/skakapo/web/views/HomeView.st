@@ -101,7 +101,7 @@ def creditRows = Store.credit.mapC(_.toList.flatMap(_.pools))
           <span :class="Fmt.statusClass(x.status)">{{ statusText(x) }}</span>
           <span class="small muted">{{ x.requestLabel }}</span>
           <span class="grow"></span>
-          <span class="small muted">{{ Fmt.ago(x.updatedAt) }}</span>
+          <span class="small muted" :title="Fmt.dateTime(x.updatedAt)">{{ Fmt.ago(x.updatedAt) }}</span>
         </div>
         <div class="row bottom">
           <div class="grow">
